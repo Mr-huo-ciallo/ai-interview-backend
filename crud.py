@@ -8,6 +8,7 @@ from models import (
     JobPostModel,
     ResumeVersionModel,
     JobFollowUpModel,
+    ResumeImportLogModel,
 )
 from collections import Counter
 from services.career_rules import (  # noqa: F401 - 兼容旧导入路径
@@ -18,18 +19,38 @@ from services.career_rules import (  # noqa: F401 - 兼容旧导入路径
     extract_skills,
     score_job_match,
 )
+from services.resume_facts import (
+    merge_resume_skills,
+    normalize_fact_bank,
+    summarize_fact_bank,
+)
+
+
+def _parse_facts_json(raw: str | None) -> dict | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return normalize_fact_bank(parsed)
 
 
 def serialize_resume(item: ResumeProfileModel | None):
     if not item:
         return None
+    facts = _parse_facts_json(item.facts_json)
     return {
         "id": item.id,
         "userId": item.user_id,
         "resumeText": item.resume_text,
         "skills": json.loads(item.skills_json or "[]"),
         "targetRole": item.target_role or "",
-        "updatedAt": item.updated_at.isoformat() if item.updated_at else ""
+        "facts": facts,
+        "factsSummary": summarize_fact_bank(facts),
+        "updatedAt": item.updated_at.isoformat() if item.updated_at else "",
     }
 
 
@@ -39,24 +60,107 @@ def get_resume_profile(db: Session, user_id: int):
     )
 
 
-def save_resume_profile(db: Session, user_id: int, resume_text: str, target_role: str = ""):
-    skills = extract_skills(resume_text)
+def save_resume_profile(
+    db: Session,
+    user_id: int,
+    resume_text: str,
+    target_role: str = "",
+    facts: dict | None = None,
+):
     profile = db.query(ResumeProfileModel).filter(ResumeProfileModel.user_id == user_id).first()
+    effective_facts = (
+        normalize_fact_bank(facts, fallback_target_role=target_role)
+        if facts is not None
+        else _parse_facts_json(profile.facts_json if profile else None)
+    )
+    skills = merge_resume_skills(resume_text, effective_facts)
+    facts_payload = json.dumps(effective_facts, ensure_ascii=False) if effective_facts is not None else None
+
     if profile:
         profile.resume_text = resume_text
         profile.skills_json = json.dumps(skills, ensure_ascii=False)
         profile.target_role = target_role
+        if facts is not None:
+            profile.facts_json = facts_payload
     else:
         profile = ResumeProfileModel(
             user_id=user_id,
             resume_text=resume_text,
             skills_json=json.dumps(skills, ensure_ascii=False),
+            facts_json=facts_payload,
             target_role=target_role,
         )
         db.add(profile)
     db.commit()
     db.refresh(profile)
     return serialize_resume(profile)
+
+
+def record_resume_import_log(
+    db: Session,
+    user_id: int,
+    file_type: str,
+    status: str,
+    extraction_method: str | None = None,
+    failure_category: str | None = None,
+    page_count: int = 0,
+    warning_count: int = 0,
+):
+    log = ResumeImportLogModel(
+        user_id=user_id,
+        file_type=(file_type or "unknown")[:20],
+        status=(status or "failed")[:20],
+        extraction_method=(extraction_method or "")[:50] or None,
+        failure_category=(failure_category or "")[:50] or None,
+        page_count=max(0, int(page_count or 0)),
+        warning_count=max(0, int(warning_count or 0)),
+    )
+    db.add(log)
+    db.commit()
+    return log
+
+
+def get_resume_import_stats(db: Session, user_id: int):
+    rows = (
+        db.query(ResumeImportLogModel)
+        .filter(ResumeImportLogModel.user_id == user_id)
+        .all()
+    )
+    total = len(rows)
+    completed = sum(1 for row in rows if row.status == "completed")
+    failed = sum(1 for row in rows if row.status == "failed")
+    failure_rate = round(failed / total, 4) if total else 0.0
+
+    scanned_failed = sum(
+        1 for row in rows if row.status == "failed" and row.failure_category == "scanned_no_text"
+    )
+    scanned_rate = round(scanned_failed / total, 4) if total else 0.0
+
+    by_file_type: dict[str, dict[str, int]] = {}
+    failure_categories: dict[str, int] = {}
+    for row in rows:
+        bucket = by_file_type.setdefault(row.file_type, {"total": 0, "completed": 0, "failed": 0})
+        bucket["total"] += 1
+        if row.status == "completed":
+            bucket["completed"] += 1
+        else:
+            bucket["failed"] += 1
+        if row.status == "failed" and row.failure_category:
+            failure_categories[row.failure_category] = failure_categories.get(row.failure_category, 0) + 1
+
+    return {
+        "totalCount": total,
+        "completedCount": completed,
+        "failedCount": failed,
+        "failureRate": failure_rate,
+        "scannedFailureCount": scanned_failed,
+        "scannedFailureRate": scanned_rate,
+        "ocrSampleMinimum": 50,
+        "ocrRateThreshold": 0.1,
+        "ocrThresholdReached": total >= 50 and scanned_rate >= 0.1,
+        "byFileType": by_file_type,
+        "failureCategories": failure_categories,
+    }
 
 
 def serialize_job(item: JobPostModel):

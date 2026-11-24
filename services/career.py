@@ -13,12 +13,22 @@ from crud import (
     get_job_by_id,
     get_jobs_by_user,
     get_pending_follow_ups,
+    get_resume_import_stats,
     get_resume_profile,
     get_resume_versions,
+    record_resume_import_log,
     save_resume_profile,
     update_job,
     update_job_status,
 )
+from services.resume_facts import (
+    empty_fact_bank,
+    fact_bank_to_resume_text,
+    has_fact_bank_content,
+    normalize_fact_bank,
+    summarize_fact_bank,
+)
+from services.resume_import import ResumeImportError, extract_facts_from_resume_text
 from services.career_rules import (
     build_daily_action_plan,
     build_job_interview_questions,
@@ -93,10 +103,116 @@ class CareerService:
             },
         }
 
-    def save_resume(self, resume_text: str, target_role: str):
-        if not resume_text.strip():
+    def save_resume(self, resume_text: str, target_role: str, facts: dict | None = None):
+        normalized_facts = (
+            normalize_fact_bank(facts, fallback_target_role=target_role)
+            if facts is not None
+            else None
+        )
+        cleaned_text = (resume_text or "").strip()
+        if not cleaned_text and normalized_facts is not None and has_fact_bank_content(normalized_facts):
+            cleaned_text = fact_bank_to_resume_text(normalized_facts)
+        if not cleaned_text:
             raise HTTPException(status_code=400, detail="简历内容不能为空")
-        return save_resume_profile(self.db, self.user_id, resume_text.strip(), target_role.strip())
+        effective_role = (target_role or "").strip()
+        if not effective_role and normalized_facts is not None:
+            effective_role = normalized_facts["basic"].get("targetRole", "")
+        return save_resume_profile(
+            self.db,
+            self.user_id,
+            cleaned_text,
+            effective_role,
+            facts=normalized_facts,
+        )
+
+    def get_resume_facts(self):
+        resume = self._resume()
+        if not resume:
+            empty = empty_fact_bank()
+            return {
+                "facts": empty,
+                "factsSummary": summarize_fact_bank(empty),
+                "resumeText": "",
+                "targetRole": "",
+                "skills": [],
+                "updatedAt": "",
+            }
+        facts = resume.get("facts") or empty_fact_bank(resume.get("targetRole", ""))
+        return {
+            "facts": facts,
+            "factsSummary": resume.get("factsSummary") or summarize_fact_bank(facts),
+            "resumeText": resume.get("resumeText", ""),
+            "targetRole": resume.get("targetRole", ""),
+            "skills": resume.get("skills", []),
+            "updatedAt": resume.get("updatedAt", ""),
+        }
+
+    def save_resume_facts(
+        self,
+        facts: dict,
+        resume_text: str | None = None,
+        sync_resume_text: bool = True,
+    ):
+        existing = self._resume()
+        fallback_role = (existing or {}).get("targetRole", "")
+        normalized = normalize_fact_bank(facts, fallback_target_role=fallback_role)
+        if not has_fact_bank_content(normalized):
+            raise HTTPException(status_code=400, detail="请至少填写一项有效的简历事实信息")
+
+        target_role = normalized["basic"].get("targetRole", "") or fallback_role
+        if sync_resume_text:
+            final_text = fact_bank_to_resume_text(normalized)
+        else:
+            final_text = (
+                (resume_text or "").strip()
+                or ((existing or {}).get("resumeText", "").strip())
+                or fact_bank_to_resume_text(normalized)
+            )
+        return save_resume_profile(
+            self.db,
+            self.user_id,
+            final_text,
+            target_role,
+            facts=normalized,
+        )
+
+    def resolve_resume_extract_source(self, resume_text: str = "", target_role: str = "") -> tuple[str, str]:
+        existing = self._resume()
+        source_text = (resume_text or "").strip() or (existing or {}).get("resumeText", "").strip()
+        effective_role = (target_role or "").strip() or (existing or {}).get("targetRole", "")
+        if not source_text:
+            raise HTTPException(status_code=400, detail="请先保存或输入简历文本，再抽取事实库")
+        return source_text, effective_role
+
+    def extract_resume_facts(self, resume_text: str = "", target_role: str = ""):
+        source_text, effective_role = self.resolve_resume_extract_source(resume_text, target_role)
+        try:
+            return extract_facts_from_resume_text(source_text, effective_role)
+        except ResumeImportError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    def record_import_attempt(
+        self,
+        file_type: str,
+        status: str,
+        extraction_method: str | None = None,
+        failure_category: str | None = None,
+        page_count: int = 0,
+        warning_count: int = 0,
+    ):
+        record_resume_import_log(
+            self.db,
+            self.user_id,
+            file_type=file_type,
+            status=status,
+            extraction_method=extraction_method,
+            failure_category=failure_category,
+            page_count=page_count,
+            warning_count=warning_count,
+        )
+
+    def get_import_stats(self):
+        return get_resume_import_stats(self.db, self.user_id)
 
     def add_job(self, data: dict):
         self._validate_job(data)

@@ -12,11 +12,20 @@ from schemas import (
     JobImportRequest,
     JobJdParseRequest,
     JobStatusRequest,
+    ResumeFactsExtractRequest,
+    ResumeFactsUpdateRequest,
     ResumeProfileRequest,
     ResumeVersionCreateRequest,
 )
 from services.career import CareerService
-from services.resume_import import MAX_PDF_BYTES, LocalTextPdfResumeParser, ResumeImportError, ResumeImportService
+from services.resume_import import (
+    MAX_RESUME_BYTES,
+    ResumeImportError,
+    ResumeImportService,
+    UnifiedResumeParser,
+    detect_resume_file_type,
+    extract_facts_from_resume_text,
+)
 
 
 router = APIRouter(prefix="/api/career", tags=["career"])
@@ -34,31 +43,95 @@ def get_career_dashboard(service: CareerService = Depends(get_career_service)):
 
 @router.put("/resume")
 def upsert_resume(data: ResumeProfileRequest, service: CareerService = Depends(get_career_service)):
-    return {"resume": service.save_resume(data.resumeText, data.targetRole)}
+    facts_payload = data.facts.model_dump() if data.facts is not None else None
+    return {"resume": service.save_resume(data.resumeText, data.targetRole, facts=facts_payload)}
+
+
+@router.get("/resume/facts")
+def get_resume_facts(service: CareerService = Depends(get_career_service)):
+    return service.get_resume_facts()
+
+
+@router.put("/resume/facts")
+def update_resume_facts(
+    data: ResumeFactsUpdateRequest,
+    service: CareerService = Depends(get_career_service),
+):
+    resume = service.save_resume_facts(
+        data.facts.model_dump(),
+        resume_text=data.resumeText,
+        sync_resume_text=data.syncResumeText,
+    )
+    return {"resume": resume}
+
+
+@router.post("/resume/extract-facts")
+async def extract_resume_facts(
+    data: ResumeFactsExtractRequest,
+    service: CareerService = Depends(get_career_service),
+):
+    source_text, effective_role = service.resolve_resume_extract_source(
+        data.resumeText,
+        data.targetRole,
+    )
+    try:
+        result = await run_in_threadpool(
+            extract_facts_from_resume_text,
+            source_text,
+            effective_role,
+        )
+    except ResumeImportError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"extraction": result}
+
+
+@router.get("/resume/import-stats")
+def get_resume_import_stats(service: CareerService = Depends(get_career_service)):
+    return {"stats": service.get_import_stats()}
 
 
 @router.post("/resume/import")
-async def import_resume_pdf(
+async def import_resume_file(
     file: UploadFile = File(...),
     targetRole: str = Form(""),
-    _current_user=Depends(require_current_user),
+    service: CareerService = Depends(get_career_service),
 ):
-    content = await file.read(MAX_PDF_BYTES + 1)
+    filename = file.filename or "resume.pdf"
+    file_type = detect_resume_file_type(filename)
+    content = await file.read(MAX_RESUME_BYTES + 1)
     try:
-        parser_service = ResumeImportService(LocalTextPdfResumeParser())
+        parser_service = ResumeImportService(UnifiedResumeParser())
         result = await run_in_threadpool(
-            parser_service.import_pdf,
+            parser_service.import_file,
             content,
-            file.filename or "resume.pdf",
+            filename,
             targetRole.strip(),
         )
     except ResumeImportError as exc:
-        logger.warning("resume_pdf_import_failed reason=%s", exc)
+        service.record_import_attempt(
+            file_type=file_type,
+            status="failed",
+            failure_category=exc.category,
+        )
+        logger.warning(
+            "resume_import_failed file_type=%s category=%s reason=%s",
+            file_type,
+            exc.category,
+            exc,
+        )
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         await file.close()
+    service.record_import_attempt(
+        file_type=result.fileType,
+        status="completed",
+        extraction_method=result.extractionMethod,
+        page_count=result.pageCount,
+        warning_count=len(result.warnings),
+    )
     logger.info(
-        "resume_pdf_import_completed method=%s pages=%s warnings=%s",
+        "resume_import_completed file_type=%s method=%s pages=%s warnings=%s",
+        result.fileType,
         result.extractionMethod,
         result.pageCount,
         len(result.warnings),

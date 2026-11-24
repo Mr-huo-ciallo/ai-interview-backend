@@ -79,8 +79,73 @@ class QuestionCreateRequest(BaseModel):
     followupExamples: str = ""
 
 
+class ResumeFactItem(BaseModel):
+    id: str = ""
+    text: str = ""
+    metrics: list[str] = Field(default_factory=list)
+
+
+class ResumeFactBasic(BaseModel):
+    fullName: str = ""
+    email: str = ""
+    phone: str = ""
+    location: str = ""
+    targetRole: str = ""
+    summary: str = ""
+
+
+class ResumeFactEducation(BaseModel):
+    id: str = ""
+    school: str = ""
+    degree: str = ""
+    major: str = ""
+    startDate: str = ""
+    endDate: str = ""
+    highlights: list[str] = Field(default_factory=list)
+
+
+class ResumeFactExperience(BaseModel):
+    id: str = ""
+    company: str = ""
+    title: str = ""
+    startDate: str = ""
+    endDate: str = ""
+    facts: list[ResumeFactItem] = Field(default_factory=list)
+
+
+class ResumeFactProject(BaseModel):
+    id: str = ""
+    name: str = ""
+    role: str = ""
+    startDate: str = ""
+    endDate: str = ""
+    technologies: list[str] = Field(default_factory=list)
+    facts: list[ResumeFactItem] = Field(default_factory=list)
+
+
+class ResumeFactBank(BaseModel):
+    basic: ResumeFactBasic = Field(default_factory=ResumeFactBasic)
+    skills: list[str] = Field(default_factory=list)
+    certifications: list[str] = Field(default_factory=list)
+    education: list[ResumeFactEducation] = Field(default_factory=list)
+    experience: list[ResumeFactExperience] = Field(default_factory=list)
+    projects: list[ResumeFactProject] = Field(default_factory=list)
+
+
 class ResumeProfileRequest(BaseModel):
-    resumeText: str
+    resumeText: str = ""
+    targetRole: str = ""
+    facts: ResumeFactBank | None = None
+
+
+class ResumeFactsUpdateRequest(BaseModel):
+    facts: ResumeFactBank
+    resumeText: str | None = None
+    syncResumeText: bool = True
+
+
+class ResumeFactsExtractRequest(BaseModel):
+    resumeText: str = ""
     targetRole: str = ""
 
 
@@ -150,6 +215,8 @@ class ResumeStructuredData(BaseModel):
 class ResumeExtractionResult(BaseModel):
     rawText: str
     structured: ResumeStructuredData
+    facts: ResumeFactBank = Field(default_factory=ResumeFactBank)
+    fileType: str = "pdf"
     warnings: list[str] = Field(default_factory=list)
     extractionMethod: str
     pageCount: int

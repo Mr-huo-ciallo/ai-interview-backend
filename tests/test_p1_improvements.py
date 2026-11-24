@@ -37,7 +37,7 @@ def test_b05_resume_import_runs_in_threadpool(client, monkeypatch):
         data={"targetRole": "Python 开发"},
     )
     assert resp.status_code == 200
-    assert called_via_threadpool == ["import_pdf"]
+    assert called_via_threadpool == ["import_file"]
     assert resp.json()["extraction"]["structured"]["fullName"] == "张三"
 
 

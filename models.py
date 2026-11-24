@@ -75,6 +75,7 @@ class ResumeProfileModel(Base):
     )
     resume_text = Column(Text, nullable=False)
     skills_json = Column(Text, nullable=False, default="[]")
+    facts_json = Column(Text, nullable=True)
     target_role = Column(String(100), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
@@ -164,3 +165,22 @@ class UserLlmConfigModel(Base):
     enabled = Column(Boolean, nullable=False, default=True, server_default="1")
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class ResumeImportLogModel(Base):
+    __tablename__ = "resume_import_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE", name="fk_resume_import_logs_user_id"),
+        nullable=False,
+        index=True,
+    )
+    file_type = Column(String(20), nullable=False)
+    status = Column(String(20), nullable=False)
+    extraction_method = Column(String(50), nullable=True)
+    failure_category = Column(String(50), nullable=True)
+    page_count = Column(Integer, nullable=False, default=0, server_default="0")
+    warning_count = Column(Integer, nullable=False, default=0, server_default="0")
+    created_at = Column(DateTime, default=datetime.now)

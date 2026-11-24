@@ -2,19 +2,19 @@
 
 ## 运行链路
 
-PDF 导入采用“提取、预览、确认保存”三段式流程：
+PDF 与 DOCX 导入统一采用“提取、预览、确认保存”三段式流程：
 
 ```text
-UploadFile → ResumeParserPort → pypdf 文本提取 → LLM 固定 Schema → 前端预览 → 用户确认 → resume_profiles
+UploadFile (.pdf / .docx) → UnifiedResumeParser (ResumeParserPort) → pypdf / python-docx 文本提取 → LLM 固定 Schema & FactBank → 前端预览 → 用户确认 → resume_profiles (含 facts_json)
 ```
 
-- `POST /api/career/resume/import` 只解析，不写数据库。
-- `PUT /api/career/resume` 是唯一保存入口。
-- PDF 上限为 8 MB、20 页；当前只处理带文本层的 PDF。
-- LLM 输出必须通过 `ResumeStructuredData` 校验；失败时回退到本地规则，并在 `warnings` 中说明。
-- 原始 PDF 不落盘，接口完成后关闭临时上传文件。
+- `POST /api/career/resume/import` 只解析并写入脱敏统计日志（`resume_import_logs`），不覆盖用户简历。
+- `PUT /api/career/resume` 与 `PUT /api/career/resume/facts` 是简历与事实库保存入口。
+- 单文件上限为 8 MB，PDF 上限 20 页（当前只处理带文本层的 PDF）；DOCX 按文档顺序提取正文段落与表格单元格。
+- LLM 输出必须通过 `ResumeStructuredData` 与 `ResumeFactBank` 校验；失败时回退到本地规则，并在 `warnings` 中说明。
+- 原始上传文件不落盘，接口完成后关闭临时上传文件。
 
-`ResumeParserPort` 位于 `services/resume_import.py`。OCR 或第三方 PDF 服务必须实现该接口，路由和前端不应感知具体提供者。
+`ResumeParserPort`、`LocalTextPdfResumeParser`、`LocalDocxResumeParser` 与 `UnifiedResumeParser` 位于 `services/resume_import.py`。OCR 或第三方 PDF 服务必须实现该接口，路由和前端不应感知具体提供者。
 
 ## 职位 JSON 格式
 
@@ -40,7 +40,7 @@ JSON 顶层可以直接是数组，也可以使用 `{"jobs": [...]}`。单次最
 
 ## OCR 与外部适配器启用条件
 
-日志事件 `resume_pdf_import_completed` 会记录解析方法、页数和警告数；`resume_pdf_import_failed` 会记录失败原因，不记录简历正文。
+日志事件 `resume_import_completed` 与数据库表 `resume_import_logs` 会记录文件类型、解析方法、页数和警告数；`resume_import_failed` 与 `resume_import_logs` 会记录失败分类，不记录简历正文或文件名。可通过 `GET /api/career/resume/import-stats` 查询聚合统计与阈值达成状态。
 
 在至少积累 50 次真实导入前不增加新提供者。样本达到后按以下事实决策：
 
