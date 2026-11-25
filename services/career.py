@@ -10,6 +10,7 @@ from crud import (
     create_jobs,
     create_resume_version,
     delete_job,
+    delete_resume_version,
     get_job_by_id,
     get_jobs_by_user,
     get_pending_follow_ups,
@@ -20,6 +21,7 @@ from crud import (
     save_resume_profile,
     update_job,
     update_job_status,
+    update_resume_version,
 )
 from services.resume_facts import (
     empty_fact_bank,
@@ -29,6 +31,12 @@ from services.resume_facts import (
     summarize_fact_bank,
 )
 from services.resume_import import ResumeImportError, extract_facts_from_resume_text
+from services.resume_tailor import (
+    build_fact_tailor_llm_payload,
+    build_rule_tailored_draft,
+    verify_and_assemble_tailored_draft,
+    verify_plain_tailored_draft,
+)
 from services.career_rules import (
     build_daily_action_plan,
     build_job_interview_questions,
@@ -38,6 +46,7 @@ from services.career_rules import (
 )
 from llm_client import (
     call_llm_for_daily_action_plan,
+    call_llm_for_fact_tailored_resume,
     call_llm_for_jd_parse,
     call_llm_for_job_interview_questions,
     call_llm_for_job_preparation,
@@ -83,7 +92,7 @@ class CareerService:
         return {
             "resume": resume,
             "jobs": enriched_jobs,
-            "resumeVersions": get_resume_versions(self.db, self.user_id),
+            "resumeVersions": get_resume_versions(self.db, self.user_id, limit=20),
             "followUps": get_pending_follow_ups(self.db, self.user_id),
             "summary": {
                 "jobCount": len(enriched_jobs),
@@ -343,16 +352,29 @@ class CareerService:
         resume = self._require_resume("请先保存原始简历，再生成定制草稿")
         job = self._job(job_id)
         match = score_job_match(resume, job)
-        draft = {
-            "source": "rule",
-            "title": f"{job['company']} · {job['title']} · 简历草稿",
-            "content": resume["resumeText"],
-        }
+        baseline_draft = build_rule_tailored_draft(resume, job, match)
+
+        if baseline_draft["usedFactBank"]:
+            try:
+                llm_payload = build_fact_tailor_llm_payload(resume, job, match)
+                llm_result = call_llm_for_fact_tailored_resume(llm_payload)
+                return verify_and_assemble_tailored_draft(
+                    resume["facts"],
+                    job,
+                    match,
+                    llm_result,
+                    baseline_text=baseline_draft["baselineText"],
+                )
+            except Exception:
+                logger.warning("事实约束定制简历 AI 生成失败，已回退到事实库规则重排", exc_info=True)
+                return baseline_draft
+
         try:
-            draft = call_llm_for_tailored_resume(build_job_context(resume, job, match))
+            llm_plain = call_llm_for_tailored_resume(build_job_context(resume, job, match))
+            return verify_plain_tailored_draft(resume.get("resumeText", ""), llm_plain)
         except Exception:
             logger.warning("定制简历草稿 AI 生成失败，已回退到原始简历", exc_info=True)
-        return draft
+            return baseline_draft
 
     def generate_interview_questions(self, job_id: int):
         resume = self._require_resume("请先保存简历，再生成 JD 专项面试题")
@@ -369,12 +391,29 @@ class CareerService:
             logger.warning("JD 专项面试题 AI 生成失败，已回退到规则题目", exc_info=True)
         return {"source": source, "questions": questions}
 
+    def list_resume_versions(self, job_id: int | None = None):
+        return get_resume_versions(self.db, self.user_id, job_id=job_id, limit=50)
+
     def save_resume_version(self, data: dict):
         if not data["title"].strip() or not data["content"].strip():
             raise HTTPException(status_code=400, detail="版本名称和简历内容不能为空")
         if data.get("jobId"):
             self._job(data["jobId"])
         return create_resume_version(self.db, self.user_id, data)
+
+    def edit_resume_version(self, version_id: int, data: dict):
+        if not data["title"].strip() or not data["content"].strip():
+            raise HTTPException(status_code=400, detail="版本名称和简历内容不能为空")
+        if data.get("jobId"):
+            self._job(data["jobId"])
+        updated = update_resume_version(self.db, self.user_id, version_id, data)
+        if not updated:
+            raise HTTPException(status_code=404, detail="简历版本不存在")
+        return updated
+
+    def remove_resume_version(self, version_id: int):
+        if not delete_resume_version(self.db, self.user_id, version_id):
+            raise HTTPException(status_code=404, detail="简历版本不存在")
 
     def action_plan(self):
         resume = self._resume()

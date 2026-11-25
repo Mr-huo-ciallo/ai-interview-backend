@@ -16,6 +16,7 @@ from schemas import (
     ResumeFactsUpdateRequest,
     ResumeProfileRequest,
     ResumeVersionCreateRequest,
+    ResumeVersionUpdateRequest,
 )
 from services.career import CareerService
 from services.resume_import import (
@@ -222,12 +223,38 @@ def generate_job_interview_questions(job_id: int, service: CareerService = Depen
     return {"jobId": job_id, **result}
 
 
+@router.get("/resume-versions")
+def list_resume_versions(
+    jobId: int | None = None,
+    service: CareerService = Depends(get_career_service),
+):
+    return {"versions": service.list_resume_versions(jobId)}
+
+
 @router.post("/resume-versions")
 def save_resume_version(
     data: ResumeVersionCreateRequest,
     service: CareerService = Depends(get_career_service),
 ):
     return {"version": service.save_resume_version(data.model_dump())}
+
+
+@router.put("/resume-versions/{version_id}")
+def update_resume_version(
+    version_id: int,
+    data: ResumeVersionUpdateRequest,
+    service: CareerService = Depends(get_career_service),
+):
+    return {"version": service.edit_resume_version(version_id, data.model_dump())}
+
+
+@router.delete("/resume-versions/{version_id}")
+def delete_resume_version(
+    version_id: int,
+    service: CareerService = Depends(get_career_service),
+):
+    service.remove_resume_version(version_id)
+    return {"message": "简历版本已删除"}
 
 
 @router.get("/action-plan")

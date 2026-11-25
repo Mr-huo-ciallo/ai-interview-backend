@@ -122,7 +122,9 @@ class ResumeVersionModel(Base):
     title = Column(String(200), nullable=False)
     content = Column(Text, nullable=False)
     source = Column(String(30), nullable=False, default="manual", server_default="manual")
+    tailored_meta_json = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class JobFollowUpModel(Base):

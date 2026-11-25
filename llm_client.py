@@ -789,6 +789,56 @@ def call_llm_for_tailored_resume(payload: dict):
     return {"source": "llm", "title": result.get("title", "JD 定制简历草稿"), "content": result["content"]}
 
 
+def call_llm_for_fact_tailored_resume(payload: dict):
+    indexed_facts = payload.get("indexedFacts") or []
+    facts_lines = [
+        f"- [{item['factId']}] ({item['section']} · {item['entryTitle']}): {item['text']}"
+        for item in indexed_facts
+    ]
+    prompt = f"""
+你是一名严格遵守事实边界的简历定制专家。请只基于候选人事实库中的真实条目，为目标职位生成定制简历改写方案。
+
+严格约束：
+1. 只能改写下方提供的 factId 对应条目，绝对禁止编造新公司、新项目、新技能、新学历或未出现的数字/指标（百分比、延迟、QPS、金额、人数、年限等）。
+2. selectedSkills 只能从候选人已有技能中选择并按岗位相关度重新排序，不得凭空新增技能。
+3. 改写重点是突出与目标岗位最相关的真实动词、场景和业务价值，保留原始量化数据准确不变。
+4. 只输出合法 JSON，不要使用 markdown 代码块。
+
+目标职位：{payload.get('jobTitle', '')}
+公司：{payload.get('company', '')}
+职位技能要求：{payload.get('jobRequirements', '')}
+职位描述：{payload.get('jobDescription', '')}
+匹配分析：{json.dumps(payload.get('match', {}), ensure_ascii=False)}
+
+候选人基础信息：{json.dumps(payload.get('basic', {}), ensure_ascii=False)}
+候选人已有技能：{json.dumps(payload.get('skills', []), ensure_ascii=False)}
+候选人事实库条目：
+{chr(10).join(facts_lines) if facts_lines else '(暂无条目)'}
+
+输出 JSON 格式：
+{{
+  "title": "公司 · 职位 · 定制简历",
+  "summary": "2~3 句贴合该职位的真实个人简介，不编造数据或年限",
+  "selectedSkills": ["按岗位相关度排序的真实技能"],
+  "rewrites": [
+    {{
+      "factId": "必须完全匹配上面方括号中的 factId",
+      "rewrittenText": "贴合岗位润色后的真实表述（数字与事实与原文一致）",
+      "reason": "10~30 字说明改写原因"
+    }}
+  ]
+}}
+""".strip()
+    result = _chat_json(
+        "你是严格输出 JSON 的事实约束简历定制专家，只引用给定 factId，绝不编造任何事实、技能或指标。",
+        prompt,
+        0.2,
+    )
+    if not isinstance(result, dict):
+        raise ValueError("LLM 未返回有效的事实定制结果")
+    return result
+
+
 def call_llm_for_job_interview_questions(payload: dict):
     is_product_manager = _is_product_manager(payload)
     interviewer = "产品经理面试官" if is_product_manager else "技术面试官"

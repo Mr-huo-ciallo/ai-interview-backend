@@ -275,41 +275,92 @@ def delete_job(db: Session, user_id: int, job_id: int):
     return True
 
 
-def serialize_resume_version(item: ResumeVersionModel):
+def _parse_tailored_meta(raw: str | None) -> dict | None:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def serialize_resume_version(item: ResumeVersionModel, job: JobPostModel | None = None):
     return {
         "id": item.id,
         "userId": item.user_id,
         "jobId": item.job_id,
+        "jobTitle": job.title if job else "",
+        "company": job.company if job else "",
         "title": item.title,
         "content": item.content,
         "source": item.source,
-        "createdAt": item.created_at.isoformat() if item.created_at else ""
+        "tailoredMeta": _parse_tailored_meta(item.tailored_meta_json),
+        "createdAt": item.created_at.isoformat() if item.created_at else "",
+        "updatedAt": (item.updated_at or item.created_at).isoformat() if (item.updated_at or item.created_at) else "",
     }
 
 
 def create_resume_version(db: Session, user_id: int, data: dict):
+    meta = data.get("tailoredMeta")
     version = ResumeVersionModel(
         user_id=user_id,
         job_id=data.get("jobId"),
         title=data["title"].strip(),
         content=data["content"].strip(),
-        source=data.get("source", "manual")
+        source=data.get("source", "manual"),
+        tailored_meta_json=json.dumps(meta, ensure_ascii=False) if isinstance(meta, dict) else None,
     )
     db.add(version)
     db.commit()
     db.refresh(version)
-    return serialize_resume_version(version)
+    job = db.query(JobPostModel).filter(JobPostModel.id == version.job_id).first() if version.job_id else None
+    return serialize_resume_version(version, job)
 
 
-def get_resume_versions(db: Session, user_id: int, limit: int = 6):
-    versions = (
-        db.query(ResumeVersionModel)
+def get_resume_versions(db: Session, user_id: int, job_id: int | None = None, limit: int = 50):
+    query = (
+        db.query(ResumeVersionModel, JobPostModel)
+        .outerjoin(JobPostModel, ResumeVersionModel.job_id == JobPostModel.id)
         .filter(ResumeVersionModel.user_id == user_id)
-        .order_by(ResumeVersionModel.id.desc())
-        .limit(limit)
-        .all()
     )
-    return [serialize_resume_version(item) for item in versions]
+    if job_id is not None:
+        query = query.filter(ResumeVersionModel.job_id == job_id)
+    rows = query.order_by(ResumeVersionModel.id.desc()).limit(limit).all()
+    return [serialize_resume_version(item, job) for item, job in rows]
+
+
+def update_resume_version(db: Session, user_id: int, version_id: int, data: dict):
+    item = (
+        db.query(ResumeVersionModel)
+        .filter(ResumeVersionModel.id == version_id, ResumeVersionModel.user_id == user_id)
+        .first()
+    )
+    if not item:
+        return None
+    item.title = data["title"].strip()
+    item.content = data["content"].strip()
+    if "jobId" in data:
+        item.job_id = data.get("jobId")
+    if data.get("tailoredMeta") is not None:
+        item.tailored_meta_json = json.dumps(data["tailoredMeta"], ensure_ascii=False)
+    db.commit()
+    db.refresh(item)
+    job = db.query(JobPostModel).filter(JobPostModel.id == item.job_id).first() if item.job_id else None
+    return serialize_resume_version(item, job)
+
+
+def delete_resume_version(db: Session, user_id: int, version_id: int):
+    item = (
+        db.query(ResumeVersionModel)
+        .filter(ResumeVersionModel.id == version_id, ResumeVersionModel.user_id == user_id)
+        .first()
+    )
+    if not item:
+        return False
+    db.delete(item)
+    db.commit()
+    return True
 
 
 def serialize_follow_up(item: JobFollowUpModel, job: JobPostModel | None = None):

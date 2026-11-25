@@ -10,7 +10,7 @@ from services.career_rules import extract_skills
 _METRIC_PATTERN = re.compile(
     r"(?:"
     r"\d+(?:\.\d+)?\s*(?:%|％|倍|x|X)"
-    r"|\d+(?:\.\d+)?\s*(?:ms|s|秒|分钟|小时|天|个月|年|万|亿|千|百|w|W|k|K|M|G|GB|TB|MB|QPS|TPS|RPS|DAU|MAU|PV|UV|人|家|个|项|次|条|元|万元)"
+    r"|\d+(?:\.\d+)?\s*(?:ms|秒|s|分钟|小时|个月|天|年|万元|万|亿|千|百|GB|TB|MB|QPS|TPS|RPS|DAU|MAU|PV|UV|w|W|k|K|M|G|人|家|个|项|次|条|元)"
     r"|\d+(?:\.\d+)?\+"
     r")",
 )

@@ -168,6 +168,14 @@ class ResumeVersionCreateRequest(BaseModel):
     title: str
     content: str
     source: str = "manual"
+    tailoredMeta: dict[str, Any] | None = None
+
+
+class ResumeVersionUpdateRequest(BaseModel):
+    jobId: int | None = None
+    title: str
+    content: str
+    tailoredMeta: dict[str, Any] | None = None
 
 
 class FollowUpCreateRequest(BaseModel):
