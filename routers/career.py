@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from db import get_db
@@ -12,6 +12,7 @@ from schemas import (
     JobImportRequest,
     JobJdParseRequest,
     JobStatusRequest,
+    ResumeExportDocxRequest,
     ResumeFactsExtractRequest,
     ResumeFactsUpdateRequest,
     ResumeProfileRequest,
@@ -19,6 +20,7 @@ from schemas import (
     ResumeVersionUpdateRequest,
 )
 from services.career import CareerService
+from services.resume_export import build_content_disposition
 from services.resume_import import (
     MAX_RESUME_BYTES,
     ResumeImportError,
@@ -255,6 +257,38 @@ def delete_resume_version(
 ):
     service.remove_resume_version(version_id)
     return {"message": "简历版本已删除"}
+
+
+@router.get("/resume-versions/{version_id}/export/docx")
+def export_resume_version_docx(
+    version_id: int,
+    template: str = "classic",
+    service: CareerService = Depends(get_career_service),
+):
+    docx_bytes, filename = service.export_resume_version_docx(version_id, template=template)
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": build_content_disposition(filename)},
+    )
+
+
+@router.post("/resume/export/docx")
+def export_custom_resume_docx(
+    data: ResumeExportDocxRequest,
+    service: CareerService = Depends(get_career_service),
+):
+    docx_bytes, filename = service.export_custom_resume_docx(
+        title=data.title,
+        content=data.content,
+        structured_content=data.structuredContent,
+        template=data.template,
+    )
+    return Response(
+        content=docx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": build_content_disposition(filename)},
+    )
 
 
 @router.get("/action-plan")

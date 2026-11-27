@@ -330,6 +330,18 @@ def get_resume_versions(db: Session, user_id: int, job_id: int | None = None, li
     return [serialize_resume_version(item, job) for item, job in rows]
 
 
+def get_resume_version_by_id(db: Session, user_id: int, version_id: int):
+    row = (
+        db.query(ResumeVersionModel, JobPostModel)
+        .outerjoin(JobPostModel, ResumeVersionModel.job_id == JobPostModel.id)
+        .filter(ResumeVersionModel.id == version_id, ResumeVersionModel.user_id == user_id)
+        .first()
+    )
+    if not row:
+        return None
+    return serialize_resume_version(row[0], row[1])
+
+
 def update_resume_version(db: Session, user_id: int, version_id: int, data: dict):
     item = (
         db.query(ResumeVersionModel)

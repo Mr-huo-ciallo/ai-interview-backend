@@ -16,6 +16,7 @@ from crud import (
     get_pending_follow_ups,
     get_resume_import_stats,
     get_resume_profile,
+    get_resume_version_by_id,
     get_resume_versions,
     record_resume_import_log,
     save_resume_profile,
@@ -23,6 +24,7 @@ from crud import (
     update_job_status,
     update_resume_version,
 )
+from services.resume_export import build_export_filename, render_ats_docx
 from services.resume_facts import (
     empty_fact_bank,
     fact_bank_to_resume_text,
@@ -414,6 +416,42 @@ class CareerService:
     def remove_resume_version(self, version_id: int):
         if not delete_resume_version(self.db, self.user_id, version_id):
             raise HTTPException(status_code=404, detail="简历版本不存在")
+
+    def export_resume_version_docx(self, version_id: int, template: str = "classic") -> tuple[bytes, str]:
+        version = get_resume_version_by_id(self.db, self.user_id, version_id)
+        if not version:
+            raise HTTPException(status_code=404, detail="简历版本不存在")
+        resume = self._resume()
+        structured = (version.get("tailoredMeta") or {}).get("structuredContent")
+        docx_bytes = render_ats_docx(
+            title=version["title"],
+            content=version["content"],
+            structured=structured,
+            fallback_facts=(resume or {}).get("facts"),
+            template=template,
+        )
+        return docx_bytes, build_export_filename(version["title"], "docx")
+
+    def export_custom_resume_docx(
+        self,
+        title: str,
+        content: str = "",
+        structured_content: dict | None = None,
+        template: str = "classic",
+    ) -> tuple[bytes, str]:
+        resume = self._resume()
+        fallback_facts = (resume or {}).get("facts")
+        effective_content = (content or "").strip()
+        if not effective_content and not structured_content and not fallback_facts:
+            raise HTTPException(status_code=400, detail="暂无可导出的简历内容")
+        docx_bytes = render_ats_docx(
+            title=title or "个人简历",
+            content=effective_content,
+            structured=structured_content,
+            fallback_facts=fallback_facts,
+            template=template,
+        )
+        return docx_bytes, build_export_filename(title or "个人简历", "docx")
 
     def action_plan(self):
         resume = self._resume()

@@ -178,6 +178,13 @@ class ResumeVersionUpdateRequest(BaseModel):
     tailoredMeta: dict[str, Any] | None = None
 
 
+class ResumeExportDocxRequest(BaseModel):
+    title: str = "个人简历"
+    content: str = ""
+    structuredContent: dict[str, Any] | None = None
+    template: str = "classic"
+
+
 class FollowUpCreateRequest(BaseModel):
     dueAt: str
     note: str
