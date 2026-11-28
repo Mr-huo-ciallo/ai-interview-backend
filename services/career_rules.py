@@ -1,5 +1,7 @@
 import re
 
+from services import role_matcher
+
 
 SKILL_CATALOG = [
     "Java", "Python", "JavaScript", "TypeScript", "Vue", "React", "Node.js",
@@ -9,13 +11,17 @@ SKILL_CATALOG = [
 ]
 
 
+SKILL_CATALOG = list(dict.fromkeys(SKILL_CATALOG + [skill for skills in role_matcher.load_model()["roleSkillLexicon"].values() for skill in skills]))
+
+
 def extract_skills(text: str):
     normalized = (text or "").lower()
     result = []
     for skill in SKILL_CATALOG:
         skill_normalized = skill.lower()
         if re.search(r"[a-z]", skill_normalized):
-            pattern = rf"(?<![a-z0-9+#.]){re.escape(skill_normalized)}(?![a-z0-9+#.])"
+            suffix = r"(?!端)" if skill_normalized == "c" else ""
+            pattern = rf"(?<![a-z0-9+#.]){re.escape(skill_normalized)}(?![a-z0-9+#.]){suffix}"
             if re.search(pattern, normalized):
                 result.append(skill)
         elif skill_normalized in normalized:
@@ -23,8 +29,8 @@ def extract_skills(text: str):
     return result
 
 
-def score_job_match(resume: dict | None, job: dict):
-    resume_skills = resume.get("skills", []) if resume else []
+def score_job_match(resume: dict | None, job: dict, embedding_context=None):
+    resume_skills = list(dict.fromkeys((resume.get("skills") or []) + extract_skills(resume.get("resumeText", "")))) if resume else []
     source_text = " ".join([
         job.get("requiredSkills", ""), job.get("description", ""), job.get("title", "")
     ])
@@ -42,12 +48,45 @@ def score_job_match(resume: dict | None, job: dict):
         score = min(95, round(len(matched) / len(required) * 85 + role_bonus))
     else:
         score = min(80, 45 + role_bonus + min(len(resume_skills) * 3, 25))
+    resume_embedding = job_embedding = None
+    if resume:
+        if embedding_context is None:
+            embedding_context = role_matcher.embed_texts([role_matcher.resume_text(resume), role_matcher.job_text(job)])
+        if embedding_context:
+            resume_embedding, job_embedding = embedding_context
+    job_content = role_matcher.job_text(job)
+    resume_probs = role_matcher.role_probabilities(resume.get("resumeText", ""), resume.get("targetRole", ""), resume_embedding)[0] if resume else None
+    job_probs = role_matcher.role_probabilities(job_content, embedding=job_embedding)[0] if job_content else None
+    resume_role = max(resume_probs, key=resume_probs.get) if resume_probs else None
+    job_role = max(job_probs, key=job_probs.get) if job_probs else None
+    skill_score = score
+    alignment = 0
+    if resume_probs and job_probs:
+        roles = role_matcher.load_model()["roles"]
+        overlap = role_matcher.cosine_similarity([resume_probs[role] for role in roles], [job_probs[role] for role in roles])
+        relative_job_role = resume_probs[job_role] / max(resume_probs.values())
+        alignment = max(0, min(100, round(100 * (0.8 * overlap + 0.2 * relative_job_role))))
+    hybrid = resume_embedding is not None and job_embedding is not None
+    if hybrid:
+        cosine = role_matcher.cosine_similarity(resume_embedding, job_embedding)
+        semantic = max(0, min(100, round((cosine - 0.30) / 0.55 * 100)))
+    elif resume and job_content:
+        skill_overlap = len(matched) / len(required) if required else 0
+        semantic = round(60 * skill_overlap + 0.4 * alignment)
+    else:
+        semantic = 0
+    if hybrid:
+        score = round(skill_score * 0.5 + alignment * 0.2 + semantic * 0.3)
     return {
+        "source": "hybrid_embedding" if hybrid else "rule_fallback",
+        "inferredResumeRole": resume_role,
+        "inferredJobRole": job_role,
+        "breakdown": {"skillScore": skill_score, "roleAlignmentScore": alignment, "semanticScore": semantic},
         "score": score,
         "matchedSkills": matched,
         "missingSkills": missing,
         "requiredSkills": required,
-        "reason": "已根据简历技能与职位要求计算匹配度；保存简历后可获得更准确结果。" if resume else "请先在驾驶舱保存简历，系统才能计算匹配度。"
+        "reason": ("已综合技能命中、岗位方向契合度与简历-JD 语义相似度计算匹配度。" if hybrid else "已根据扩展技能词库与岗位方向规则计算匹配度。") if resume else "请先在驾驶舱保存简历，系统才能计算匹配度。"
     }
 
 

@@ -16,6 +16,7 @@ from schemas import (
     ResumeFactsExtractRequest,
     ResumeFactsUpdateRequest,
     ResumeProfileRequest,
+    RoleRecommendationRequest,
     ResumeVersionCreateRequest,
     ResumeVersionUpdateRequest,
 )
@@ -42,6 +43,16 @@ def get_career_service(current_user=Depends(require_current_user), db=Depends(ge
 @router.get("/dashboard")
 def get_career_dashboard(service: CareerService = Depends(get_career_service)):
     return service.dashboard()
+
+
+@router.get("/role-recommendations")
+def get_role_recommendations(service: CareerService = Depends(get_career_service)):
+    return service.role_recommendations()
+
+
+@router.post("/role-recommendations")
+def post_role_recommendations(data: RoleRecommendationRequest, service: CareerService = Depends(get_career_service)):
+    return service.role_recommendations(data.resumeText, data.targetRole)
 
 
 @router.put("/resume")

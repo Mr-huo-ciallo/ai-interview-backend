@@ -39,6 +39,7 @@ from services.resume_tailor import (
     verify_and_assemble_tailored_draft,
     verify_plain_tailored_draft,
 )
+from services import role_matcher
 from services.career_rules import (
     build_daily_action_plan,
     build_job_interview_questions,
@@ -79,7 +80,11 @@ class CareerService:
     def dashboard(self):
         resume = self._resume()
         jobs = get_jobs_by_user(self.db, self.user_id)
-        enriched_jobs = [{**job, "match": score_job_match(resume, job)} for job in jobs]
+        vectors = role_matcher.embed_texts([role_matcher.resume_text(resume)] + [role_matcher.job_text(job) for job in jobs]) if resume and jobs else None
+        enriched_jobs = [
+            {**job, "match": score_job_match(resume, job, [vectors[0], vectors[index + 1]] if vectors else False)}
+            for index, job in enumerate(jobs)
+        ]
         status_counts = {status: 0 for status in ALLOWED_JOB_STATUSES}
         for job in enriched_jobs:
             status = job["applicationStatus"]
@@ -113,6 +118,18 @@ class CareerService:
                 },
             },
         }
+
+    def role_recommendations(self, resume_text: str = "", target_role: str = ""):
+        text = (resume_text or "").strip()
+        if not text:
+            saved = self._resume() or {}
+            text = (saved.get("resumeText") or "").strip()
+            target_role = (target_role or "").strip() or saved.get("targetRole", "")
+        if not text:
+            raise HTTPException(status_code=400, detail="请先保存简历后再获取岗位推荐")
+        combined = role_matcher.resume_text({"resumeText": text, "targetRole": target_role})
+        vectors = role_matcher.embed_texts([combined])
+        return role_matcher.recommend_roles(text, target_role, vectors[0] if vectors else None)
 
     def save_resume(self, resume_text: str, target_role: str, facts: dict | None = None):
         normalized_facts = (

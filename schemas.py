@@ -132,6 +132,11 @@ class ResumeFactBank(BaseModel):
     projects: list[ResumeFactProject] = Field(default_factory=list)
 
 
+class RoleRecommendationRequest(BaseModel):
+    resumeText: str = ""
+    targetRole: str = ""
+
+
 class ResumeProfileRequest(BaseModel):
     resumeText: str = ""
     targetRole: str = ""
