@@ -6,7 +6,7 @@ import time
 
 from fastapi import APIRouter, Depends
 
-from crud import get_question_by_role_and_content, get_user_by_id, get_user_history_summary
+from crud import get_history_list, get_question_by_role_and_content, get_user_by_id, get_user_history_summary
 from db import get_db
 from dependencies import get_optional_current_user, require_current_user
 from llm_client import call_llm_for_feedback, call_llm_for_keypoint_judgement, call_llm_for_profile_summary
@@ -359,6 +359,17 @@ def run_generate_report(data, current_user, db, progress_cb=None):
 def get_profile_summary(current_user=Depends(require_current_user), db=Depends(get_db)):
     user = current_user
     summary = get_user_history_summary(db, user.id)
+    answers = [answer for record in get_history_list(db, user_id=user.id) for answer in record["answers"]]
+    durations = [answer.get("durationSeconds", 0) for answer in answers]
+    positive_durations = [duration for duration in durations if isinstance(duration, (int, float)) and duration > 0]
+    voice_count = sum(answer.get("answerMode") == "voice" for answer in answers)
+    pace_stats = {
+        "trackedAnswerCount": len(positive_durations),
+        "avgDurationSeconds": round(sum(positive_durations) / len(positive_durations)) if positive_durations else 0,
+        "voiceAnswerCount": voice_count,
+        "totalRecordedAnswers": len(answers),
+        "voiceRatio": round(voice_count * 100 / len(answers), 1) if answers else 0.0,
+    }
     cache_key = (user.id, summary.get("interviewCount", 0), summary.get("avgScore", 0))
     cached = _get_cached_profile_ai(cache_key)
 
@@ -384,6 +395,7 @@ def get_profile_summary(current_user=Depends(require_current_user), db=Depends(g
         "userId": user.id,
         "username": user.username,
         **summary,
+        "paceStats": pace_stats,
         "aiSummary": ai_summary,
         "aiSuggestions": ai_suggestions,
     }

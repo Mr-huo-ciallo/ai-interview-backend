@@ -1,6 +1,6 @@
 from typing import Any, List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
@@ -30,6 +30,8 @@ class AnswerItem(BaseModel):
     question: str
     type: str
     answer: str
+    answerMode: str = "text"
+    durationSeconds: int = Field(default=0, ge=0)
     followUpQuestion: str = ""
     followUpAnswer: str = ""
     difficulty: str = ""
@@ -38,6 +40,14 @@ class AnswerItem(BaseModel):
     scoringFocus: str = ""
     referenceAnswerBasic: str = ""
     referenceAnswerGood: str = ""
+
+    @field_validator("answerMode")
+    @classmethod
+    def normalize_answer_mode(cls, value: str) -> str:
+        value = value.strip().lower()
+        if value not in {"text", "voice"}:
+            raise ValueError("answerMode must be text or voice")
+        return value
 
 
 class InterviewSubmitRequest(BaseModel):
