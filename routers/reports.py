@@ -119,6 +119,12 @@ def generate_report(
     current_user=Depends(get_optional_current_user),
     db=Depends(get_db),
 ):
+    return run_generate_report(data, current_user, db)
+
+
+def run_generate_report(data, current_user, db, progress_cb=None):
+    if progress_cb:
+        progress_cb(15, "正在分析面试回答")
     answer_texts = []
     for item in data.answers:
         merged_text = item.answer
@@ -178,6 +184,8 @@ def generate_report(
         "matchScore": legacy_match_score,
         "totalScore": legacy_total_score,
     }
+    if progress_cb:
+        progress_cb(45, "正在评估回答与关键点")
     matrix_result = build_feature_matrix(data.role, enriched_answers, _judge_key_points(enriched_answers))
     feature_matrix = matrix_result["questionRows"]
     judgement_source = _overall_judgement_source(feature_matrix)
@@ -272,6 +280,8 @@ def generate_report(
         "featureMatrix": feature_matrix,
     }
 
+    if progress_cb:
+        progress_cb(85, "正在生成报告反馈")
     try:
         if profile_ai_payload:
             feedback_ctx = copy_context()
@@ -311,6 +321,8 @@ def generate_report(
     except Exception:
         logger.warning("LLM 调用失败，已回退到规则反馈", exc_info=True)
 
+    if progress_cb:
+        progress_cb(100, "报告生成完成")
     return {
         "role": data.role,
         "roleName": data.roleName,

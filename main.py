@@ -8,6 +8,7 @@ except ImportError:
     pass
 
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -23,9 +24,20 @@ from routers.history import router as history_router
 from routers.llm_settings import router as llm_settings_router
 from routers.questions import router as questions_router
 from routers.reports import router as reports_router
+from routers.tasks import router as tasks_router
+from services.task_queue import task_queue
 
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task_queue.start()
+    try:
+        yield
+    finally:
+        task_queue.stop()
+
+
+app = FastAPI(lifespan=lifespan)
 
 configure_logging()
 validate_runtime_config()
@@ -54,6 +66,7 @@ app.include_router(history_router)
 app.include_router(llm_settings_router)
 app.include_router(questions_router)
 app.include_router(reports_router)
+app.include_router(tasks_router)
 
 
 @app.exception_handler(HTTPException)

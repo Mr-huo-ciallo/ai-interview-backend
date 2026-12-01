@@ -211,3 +211,22 @@ class LlmCallLog(Base):
     token_estimated = Column(Boolean, nullable=False, default=False)
     estimated_cost_cny = Column(Float, nullable=False, default=0.0)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class AsyncJob(Base):
+    __tablename__ = "async_jobs"
+
+    id = Column(String(36), primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    job_type = Column(String(64), nullable=False, index=True)
+    status = Column(String(24), nullable=False, default="pending", index=True)
+    progress = Column(Integer, nullable=False, default=0)
+    stage_label = Column(String(128), nullable=False, default="等待处理中")
+    attempt = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
+    payload_json = Column(Text, nullable=False)
+    result_json = Column(Text, nullable=True)
+    error_message = Column(String(500), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    finished_at = Column(DateTime, nullable=True)
