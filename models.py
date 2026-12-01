@@ -230,3 +230,21 @@ class AsyncJob(Base):
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     finished_at = Column(DateTime, nullable=True)
+
+
+class RealInterviewReviewModel(Base):
+    __tablename__ = "real_interview_reviews"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("job_posts.id", ondelete="SET NULL", name="fk_real_interview_reviews_job_id"), nullable=True, index=True)
+    company = Column(String(120), nullable=False)
+    position = Column(String(120), nullable=False)
+    role = Column(String(64), nullable=False, default="python")
+    interview_round = Column(String(64), nullable=False, default="一面")
+    interview_date = Column(String(32), nullable=False, default="")
+    result = Column(String(32), nullable=False, default="pending")
+    raw_notes = Column(Text, nullable=False)
+    summary_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)

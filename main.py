@@ -24,6 +24,7 @@ from routers.history import router as history_router
 from routers.llm_settings import router as llm_settings_router
 from routers.practice import router as practice_router
 from routers.questions import router as questions_router
+from routers.real_reviews import router as real_reviews_router
 from routers.reports import router as reports_router
 from routers.tasks import router as tasks_router
 from services.task_queue import task_queue
@@ -67,6 +68,7 @@ app.include_router(history_router)
 app.include_router(llm_settings_router)
 app.include_router(practice_router)
 app.include_router(questions_router)
+app.include_router(real_reviews_router)
 app.include_router(reports_router)
 app.include_router(tasks_router)
 

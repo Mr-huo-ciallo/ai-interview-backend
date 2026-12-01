@@ -10,7 +10,7 @@ from models import LlmCallLog
 
 logger = logging.getLogger(__name__)
 _context = ContextVar("llm_call_context", default={})
-FEATURE_LABELS = {"interview_report": "面试报告生成", "interview_followup": "面试追问生成", "resume_parse": "简历智能解析", "resume_tailor": "简历定制改写", "resume_tailor_followup": "简历素材追问", "role_recommend": "岗位智能推荐", "job_match": "职位匹配评估", "llm_test": "模型连通测试", "general": "通用调用"}
+FEATURE_LABELS = {"real_interview_review": "真实面试复盘", "interview_report": "面试报告生成", "interview_followup": "面试追问生成", "resume_parse": "简历智能解析", "resume_tailor": "简历定制改写", "resume_tailor_followup": "简历素材追问", "role_recommend": "岗位智能推荐", "job_match": "职位匹配评估", "llm_test": "模型连通测试", "general": "通用调用"}
 
 
 def set_llm_call_context(**kwargs):
