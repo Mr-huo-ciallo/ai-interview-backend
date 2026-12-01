@@ -1,6 +1,7 @@
 from io import BytesIO
 
 from docx import Document
+import pytest
 
 
 def test_cosmetic_changes_are_not_rewrites():
@@ -25,20 +26,57 @@ def _seed(client):
     return headers, seed_fact_bank_and_job(client, headers)
 
 
-def test_followups_fallback_and_llm_validate_fact_ids(client, monkeypatch):
+@pytest.mark.parametrize('mode', ['disabled', 'error', 'invalid_entries'])
+def test_followups_fallback_expands_resume_materials(client, monkeypatch, mode):
     headers, job = _seed(client)
-    monkeypatch.setattr('llm_client.get_effective_llm_config', lambda: {})
+    config = {} if mode == 'disabled' else {'base_url': 'x', 'model': 'x', 'provider': 'custom'}
+    monkeypatch.setattr('llm_client.get_effective_llm_config', lambda: config)
+
+    def unavailable_followups(payload):
+        if mode == 'error':
+            raise ValueError('LLM unavailable')
+        return {'questions': [{'targetEntryId': 'unknown', 'question': '素材'}]}
+
+    monkeypatch.setattr('llm_client.call_llm_for_resume_tailor_followups', unavailable_followups)
     response = client.post(f"/api/career/jobs/{job['id']}/resume-followups", headers=headers)
+    assert response.status_code == 200
     result = response.json()
     assert result['source'] == 'rule' and len(result['questions']) == 3
+    for item in result['questions']:
+        assert item['targetEntryId'] in {'proj-1', 'exp-1'}
+        assert item['resumeAngle'] in {'补充业务场景', '补充工程交付', '补充量化指标', '补齐JD核心环节'}
+        assert job['company'] in item['jdAlignment'] and job['title'] in item['jdAlignment']
+        assert len(item['jdAlignment']) <= 45
+        assert '简历' in item['question'] and '留空' in item['question']
+        assert item['placeholder'].startswith('例：')
     valid = {'exp-1-f-1', 'exp-1-f-2', 'proj-1-f-1'}
     assert all(item['factId'] in valid for item in result['suggestedOmissions'])
+
+
+def test_followups_llm_preserves_alignment_and_validates_fact_ids(client, monkeypatch):
+    headers, job = _seed(client)
     monkeypatch.setattr('llm_client.get_effective_llm_config', lambda: {'base_url': 'x', 'model': 'x', 'provider': 'custom'})
-    monkeypatch.setattr('llm_client.call_llm_for_resume_tailor_followups', lambda payload: {
-        'summary': 'Follow up', 'questions': [{'id': f'q-{i}', 'targetEntryId': 'proj-1', 'question': 'Details?'} for i in range(3)],
-        'suggestedOmissions': [{'factId': 'invalid'}, {'factId': 'proj-1-f-1'}]})
-    result = client.post(f"/api/career/jobs/{job['id']}/resume-followups", headers=headers).json()
+    def followups(payload):
+        assert payload['company'] == job['company']
+        assert payload['jobTitle'] == job['title']
+        assert payload['jobRequirements'] == job['requiredSkills']
+        assert payload['jobDescription'] == job['description']
+        assert {entry['entryId'] for entry in payload['entries']} == {'proj-1', 'exp-1'}
+        return {
+            'summary': '补充交易交付素材。精简无关内容。',
+            'questions': [{'id': f'q-{i}', 'targetEntryId': 'proj-1', 'question': '补充可写入简历的交易模块与真实交付物，未做过可留空。',
+                           'resumeAngle': '补充工程交付', 'jdAlignment': '交易业务岗位关注可落地的模块交付。'} for i in range(3)]
+                         + [{'targetEntryId': 'invented', 'question': 'invalid'}],
+            'suggestedOmissions': [{'factId': 'invalid'}, {'factId': 'proj-1-f-1'}]}
+
+    monkeypatch.setattr('llm_client.call_llm_for_resume_tailor_followups', followups)
+    response = client.post(f"/api/career/jobs/{job['id']}/resume-followups", headers=headers)
+    assert response.status_code == 200
+    result = response.json()
     assert result['source'] == 'llm'
+    assert len(result['questions']) == 3
+    assert all(item['resumeAngle'] == '补充工程交付' for item in result['questions'])
+    assert all(item['jdAlignment'] == '交易业务岗位关注可落地的模块交付。' for item in result['questions'])
     assert [item['factId'] for item in result['suggestedOmissions']] == ['proj-1-f-1']
 
 

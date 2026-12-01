@@ -804,7 +804,8 @@ def call_llm_for_fact_tailored_resume(payload: dict):
 3. 改写重点是突出与目标岗位最相关的真实动词、场景和业务价值，保留原始量化数据准确不变。
 4. 禁止仅修改标点、拆句或无意义替换词语；只有实质突出岗位重点或整合补充事实才放入 rewrites，否则保留原文。
 5. 返回 omittedFactIds 删除低相关事实并尊重用户选择；selectedSkills 只保留岗位相关和核心技能；projectOrder 和 experienceOrder 按相关性排列 ID。
-6. 只输出合法 JSON，不要使用 markdown 代码块。
+6. 当 supplements 中存在用户补充素材，或 indexedFacts 中存在 sup-* factId 时，必须将这些用户提供的真实素材润色为精炼、有力度、贴合目标公司业务与 JD 的简历 bullet，采用“动作 + 业务场景 + 用户真实指标或交付物”的表述，并通过对应 factId 的 rewrites 返回。不得原样堆砌口语回答；不得添加用户未陈述的数字、技能、业务场景或交付物；没有指标时写真实交付物，未明确的部分省略。整合素材时仅限同一项目或经历，尊重用户删除选择。
+7. 只输出合法 JSON，不要使用 markdown 代码块。
 用户补充：{json.dumps(payload.get('supplements', []), ensure_ascii=False)}
 用户要求删除：{json.dumps(payload.get('omittedFactIds', []), ensure_ascii=False)}
 
@@ -963,8 +964,59 @@ def call_llm_for_role_recommendations(payload: dict) -> dict:
 
 
 def call_llm_for_resume_tailor_followups(payload: dict):
-    prompt = "根据已有项目和经历及目标岗位提出3到5个具体追问，禁止虚构项目。建议删除低相关事实，factId必须来自输入。仅输出JSON，包含summary、questions（id、targetEntryId、targetEntryTitle、focus、question、placeholder）和suggestedOmissions（factId、entryTitle、text、reason）。\n" + json.dumps(payload, ensure_ascii=False)
-    result = _chat_json("你是严格基于事实的简历顾问，只输出JSON。", prompt, 0.2)
+    prompt = """
+任务：为已有项目和经历收集可以直接扩展成简历 bullet 的真实素材，生成 3~5 条素材补充引导。
+
+先结合 company（目标公司业务背景/行业特征）与 jobTitle、jobRequirements、jobDescription（核心职责与交付物），
+判断简历中已有项目与该岗位要求之间缺少哪些可以直接写进简历条目的干货素材：
+业务场景衔接、具体工程交付物/模块、可量化效果指标、面向业务方的落地形态，以及与 JD 重合但简历未展开的实战细节。
+优先选择最有岗位价值且尚未展开的维度，避免对同一项目重复索取相同素材。
+
+严格约束：
+1. 严禁以面试官口吻提问，如“请说明你是如何设计/实现/权衡/拆解优先级的？”“底层原理是什么？”“遇到什么难点怎么解决的？”。
+   不考查技术知识、原理、方案论证或临场表达；即使涉及技术，也只收集实际负责的模块、接口、工具、交付物及真实结果。
+2. question 必须以简历编辑引导补充素材的口吻，结合具体项目和岗位明确列出可写进简历的事实方向，
+   例如实际做了什么模块、对接了什么业务场景、产出了什么数据或交付物，并明确“若没做过可直接留空”。
+3. 严格基于事实，禁止虚构项目、经历、技能或指标。company 和 JD 用于判断相关性，不能当作候选人已有经验。
+   公司业务背景/行业特征只使用输入中有依据的信息；信息不足时围绕给定 JD 职责，不猜测公司业务。
+   不预设候选人做过未记载的工作，只引导核实补充；没有实际指标时允许仅补充真实交付物。
+4. targetEntryId 必须来自输入 entries 或 indexedFacts 的 entryId，targetEntryTitle 使用对应项目/经历名称。
+   suggestedOmissions 的 factId 必须来自 indexedFacts，entryTitle 和 text 使用该事实原值；没有明确低相关事实时返回空数组。
+   reason 从岗位相关度与简历篇幅聚焦角度说明建议精简的理由，不把“未命中技术关键词”直接等同于无业务价值。
+5. focus 为对标 JD 的具体能力/交付标签（4~12字）。resumeAngle 只能四选一：
+   补充业务场景 / 补充工程交付 / 补充量化指标 / 补齐JD核心环节。
+   jdAlignment 用一句话说明目标公司与岗位筛选简历时为何看重该素材，不超过45字。
+6. placeholder 给出 1 条标准简历 bullet 风格参考写法，使用 XX、X、Y 等占位符表示待补充事实，
+   不填写虚构的数字或技能，不将示例当作候选人的真实经历。
+7. summary 用2句话说明围绕目标公司业务与岗位职责最该扩充哪几类素材、精简哪几类无关内容。
+8. 只输出合法 JSON，不要 markdown 代码块或额外解释。输出结构：
+{
+  "summary": "围绕目标公司业务与岗位职责最该扩充的素材。建议精简的无关内容。",
+  "questions": [
+    {
+      "id": "q-1",
+      "targetEntryId": "必须来自输入项目/经历的 entryId",
+      "targetEntryTitle": "项目或经历名称",
+      "focus": "对标JD的交付标签",
+      "resumeAngle": "补充工程交付",
+      "jdAlignment": "一句话点明目标公司与岗位为何看重该素材，≤45字",
+      "question": "为该项目补充可写入简历的具体模块、业务场景、数据或交付物；若没做过可直接留空。",
+      "placeholder": "例：针对XX场景搭建XX模块，接入XX工具/接口，将XX指标从X提升至Y（仅填写真实事实）"
+    }
+  ],
+  "suggestedOmissions": [
+    {
+      "factId": "必须来自输入 indexedFacts 的 factId",
+      "entryTitle": "对应事实的原始 entryTitle",
+      "text": "对应事实的原始 text",
+      "reason": "从岗位相关度与简历篇幅聚焦角度说明为何建议精简"
+    }
+  ]
+}
+
+输入：
+""".strip() + "\n" + json.dumps(payload, ensure_ascii=False)
+    result = _chat_json("你是面向目标公司业务与岗位 JD 的资深简历内容拓展顾问，严格基于事实、只输出合法 JSON。", prompt, 0.2)
     if not isinstance(result, dict):
         raise ValueError("无效追问结果")
     return result

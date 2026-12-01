@@ -464,6 +464,8 @@ class CareerService:
                                       "targetEntryId": q["targetEntryId"],
                                       "targetEntryTitle": entry.get("name") or entry.get("company") or entry["id"],
                                       "focus": str(q.get("focus") or ""), "question": str(q["question"]),
+                                      "jdAlignment": str(q.get("jdAlignment") or ""),
+                                      "resumeAngle": str(q.get("resumeAngle") or ""),
                                       "placeholder": str(q.get("placeholder") or "请填写实际经历与成果")})
                 questions = questions[:5]
                 if len(questions) < 3:

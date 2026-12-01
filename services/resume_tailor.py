@@ -187,19 +187,32 @@ def build_rule_tailor_followups(resume: dict, job: dict, match: dict) -> dict:
     entries = facts["projects"] + facts["experience"]
     entries.sort(key=lambda e: -_keyword_score(str(e), keywords))
     focus = (match.get("missingSkills") or keywords or [job.get("title") or "岗位要求"])
+    company = job.get("company") or "目标公司"
+    job_title = job.get("title") or "目标岗位"
+    expansion_angles = [
+        ("补充业务场景", "服务的业务对象、实际使用场景，以及与该岗位职责相关的应用环节",
+         "例：针对XX业务场景交付XX功能，为XX业务方提供XX服务"),
+        ("补充工程交付", "实际负责的模块、接入的工具或接口，以及交付给业务方的功能或系统",
+         "例：负责XX模块开发，接入XX接口，交付供XX业务方使用的XX功能"),
+        ("补充量化指标", "真实记录的处理规模、性能或业务效果；有前后对比时补充原始值与结果值，无数据可只写交付物",
+         "例：针对XX场景优化XX模块，将XX指标从X改善至Y（仅填写真实数据，无数据时改写实际交付物）"),
+    ]
     questions = []
     if entries:
         for i in range(3):
             entry = entries[i % len(entries)]
             title = entry.get("name") or entry.get("company") or entry["id"]
             term = str(focus[i % len(focus)])
+            angle, material, placeholder = expansion_angles[i]
             questions.append({"id": f"q-{i+1}", "targetEntryId": entry["id"], "targetEntryTitle": title,
-                              "focus": term, "question": f"在{title}中，你是否有与{term}相关的具体工作或成果？",
-                              "placeholder": "请描述你的实际贡献、方法和可验证的结果"})
+                              "focus": term, "resumeAngle": angle,
+                              "jdAlignment": f"{company}的{job_title}筛选关注{term}相关交付素材。"[:45],
+                              "question": f"面向{company}的{job_title}，请为「{title}」补充可直接写入简历、与{term}相关的素材：{material}。仅填写实际做过的内容，未做过可直接留空。",
+                              "placeholder": placeholder})
     indexed = index_fact_bank(facts)
-    omissions = [{"factId": x["factId"], "entryTitle": x["entryTitle"], "text": x["text"], "reason": "与岗位关键词关联较弱，请确认是否删除"}
+    omissions = [{"factId": x["factId"], "entryTitle": x["entryTitle"], "text": x["text"], "reason": f"与{company}的{job_title}岗位关键词关联较弱，建议精简以留出篇幅呈现相关交付与成果"}
                  for x in indexed.values() if keywords and _keyword_score(x["text"], keywords) == 0]
-    return {"source": "rule", "summary": "请补充与目标岗位相关的真实经历，并确认不相关内容。", "questions": questions, "suggestedOmissions": omissions}
+    return {"source": "rule", "summary": f"围绕{company}的{job_title}职责，优先补充已有项目中的业务场景、工程交付与真实效果指标。建议精简与岗位关联较弱的内容，将篇幅用于相关实战成果。", "questions": questions, "suggestedOmissions": omissions}
 
 
 def build_rule_tailored_draft(resume: dict, job: dict, match: dict, supplements: list[dict] | None = None, omittedFactIds: list[str] | None = None, added_ids: set[str] | None = None) -> dict:
@@ -319,6 +332,11 @@ def build_fact_tailor_llm_payload(resume: dict, job: dict, match: dict) -> dict:
         "match": match,
         "basic": facts["basic"],
         "skills": facts["skills"],
+        "entries": [
+            {"entryId": entry["id"], "entryTitle": entry.get("name") or entry.get("company") or entry["id"],
+             "section": section}
+            for section in ("projects", "experience") for entry in facts[section]
+        ],
         "indexedFacts": list(fact_index.values()),
     }
 
