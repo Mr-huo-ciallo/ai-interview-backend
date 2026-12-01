@@ -52,7 +52,7 @@ def get_role_recommendations(service: CareerService = Depends(get_career_service
 
 @router.post("/role-recommendations")
 def post_role_recommendations(data: RoleRecommendationRequest, service: CareerService = Depends(get_career_service)):
-    return service.role_recommendations(data.resumeText, data.targetRole)
+    return service.role_recommendations(data.resumeText, data.targetRole, data.forceRefresh)
 
 
 @router.put("/resume")

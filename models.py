@@ -76,6 +76,7 @@ class ResumeProfileModel(Base):
     resume_text = Column(Text, nullable=False)
     skills_json = Column(Text, nullable=False, default="[]")
     facts_json = Column(Text, nullable=True)
+    role_recommendation_cache_json = Column(Text, nullable=True)
     target_role = Column(String(100), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)

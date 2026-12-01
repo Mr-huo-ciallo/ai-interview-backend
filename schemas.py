@@ -135,6 +135,7 @@ class ResumeFactBank(BaseModel):
 class RoleRecommendationRequest(BaseModel):
     resumeText: str = ""
     targetRole: str = ""
+    forceRefresh: bool = False
 
 
 class ResumeProfileRequest(BaseModel):

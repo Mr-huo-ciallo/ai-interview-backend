@@ -14,23 +14,40 @@ SKILL_CATALOG = [
 SKILL_CATALOG = list(dict.fromkeys(SKILL_CATALOG + [skill for skills in role_matcher.load_model()["roleSkillLexicon"].values() for skill in skills]))
 
 
+ALIASES = {
+    "Vue": ["Vue 3", "Vue3", "Vue.js"], "React": ["React.js"],
+    "TypeScript": ["TS"], "JavaScript": ["JS"], "Spring Boot": ["SpringBoot"],
+    "Kubernetes": ["K8s"], "大模型": ["LLM", "大语言模型", "Qwen", "Qwen3", "GPT"],
+}
+PARENTS = {"LoRA": ["深度学习", "大模型"], "PyTorch": ["深度学习", "大模型"],
+           "Transformers": ["深度学习", "大模型"], "Transformer": ["深度学习", "大模型"],
+           "Docker Compose": ["Docker"], "SQLAlchemy": ["Python", "SQL"],
+           "Playwright": ["自动化测试"], "Selenium": ["自动化测试"],
+           "FastAPI": ["Python"], "Django": ["Python"], "Flask": ["Python"]}
+SKILL_CATALOG = list(dict.fromkeys(SKILL_CATALOG + list(ALIASES) + list(PARENTS) +
+                                   [x for values in PARENTS.values() for x in values] +
+                                   role_matcher.INFRA_SKILLS + [x for p in role_matcher.ROLE_PROFILES.values() for x in p['coreSkills'] + p['ecosystemSkills']]))
+
+
 def extract_skills(text: str):
-    normalized = (text or "").lower()
+    normalized = (text or '').lower()
     result = []
+    alias_names = {alias.casefold(): canonical for canonical, aliases in ALIASES.items() for alias in aliases}
     for skill in SKILL_CATALOG:
-        skill_normalized = skill.lower()
-        if re.search(r"[a-z]", skill_normalized):
-            suffix = r"(?!端)" if skill_normalized == "c" else ""
-            pattern = rf"(?<![a-z0-9+#.]){re.escape(skill_normalized)}(?![a-z0-9+#.]){suffix}"
-            if re.search(pattern, normalized):
-                result.append(skill)
-        elif skill_normalized in normalized:
+        if skill.casefold() in alias_names or any(existing.casefold() == skill.casefold() for existing in result):
+            continue
+        if any(role_matcher._contains(normalized, alias) for alias in [skill] + ALIASES.get(skill, [])):
             result.append(skill)
+    for skill, parents in PARENTS.items():
+        if skill in result:
+            for parent in parents:
+                if parent not in result:
+                    result.append(parent)
     return result
 
 
 def score_job_match(resume: dict | None, job: dict, embedding_context=None):
-    resume_skills = list(dict.fromkeys((resume.get("skills") or []) + extract_skills(resume.get("resumeText", "")))) if resume else []
+    resume_skills = extract_skills(" ".join([resume.get("resumeText", ""), " ".join(resume.get("skills") or []), role_matcher._fact_text(resume.get("facts") or {})])) if resume else []
     source_text = " ".join([
         job.get("requiredSkills", ""), job.get("description", ""), job.get("title", "")
     ])
@@ -45,13 +62,26 @@ def score_job_match(resume: dict | None, job: dict, embedding_context=None):
     if not resume:
         score = 0
     elif required:
-        score = min(95, round(len(matched) / len(required) * 85 + role_bonus))
+        nice = set()
+        nice_section = False
+        for line in (job.get("description") or "").splitlines():
+            if re.search(r"加分项|优先|了解|nice.to.have", line, re.I):
+                nice_section = True
+            elif re.search(r"任职要求|必须|必备|岗位要求", line):
+                nice_section = False
+            if nice_section:
+                nice.update(extract_skills(line))
+        explicit = set(extract_skills(job.get("requiredSkills") or ""))
+        weights = {skill: (1.0 if skill in explicit or skill not in nice else 0.25) * (0.35 if skill in role_matcher.INFRA_SKILLS else 1.0) for skill in required}
+        score = min(95, round(sum(weights[s] for s in matched) / sum(weights.values()) * 85 + role_bonus))
     else:
         score = min(80, 45 + role_bonus + min(len(resume_skills) * 3, 25))
     resume_embedding = job_embedding = None
     if resume:
         if embedding_context is None:
-            embedding_context = role_matcher.embed_texts([role_matcher.resume_text(resume), role_matcher.job_text(job)])
+            segments = role_matcher.resume_segments(resume)
+            vectors = role_matcher.embed_texts([part['text'] for part in segments] + [role_matcher.job_text(job)])
+            embedding_context = [role_matcher.weighted_resume_vector(segments, vectors[:-1]), vectors[-1]] if vectors and segments else None
         if embedding_context:
             resume_embedding, job_embedding = embedding_context
     job_content = role_matcher.job_text(job)

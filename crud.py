@@ -60,6 +60,22 @@ def get_resume_profile(db: Session, user_id: int):
     )
 
 
+def get_role_recommendation_cache(db: Session, user_id: int):
+    profile = db.query(ResumeProfileModel).filter(ResumeProfileModel.user_id == user_id).first()
+    try:
+        value = json.loads(profile.role_recommendation_cache_json) if profile and profile.role_recommendation_cache_json else None
+        return value if isinstance(value, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def save_role_recommendation_cache(db: Session, user_id: int, value: dict):
+    profile = db.query(ResumeProfileModel).filter(ResumeProfileModel.user_id == user_id).first()
+    if profile:
+        profile.role_recommendation_cache_json = json.dumps(value, ensure_ascii=False)
+        db.commit()
+
+
 def save_resume_profile(
     db: Session,
     user_id: int,
@@ -77,6 +93,7 @@ def save_resume_profile(
     facts_payload = json.dumps(effective_facts, ensure_ascii=False) if effective_facts is not None else None
 
     if profile:
+        profile.role_recommendation_cache_json = None
         profile.resume_text = resume_text
         profile.skills_json = json.dumps(skills, ensure_ascii=False)
         profile.target_role = target_role

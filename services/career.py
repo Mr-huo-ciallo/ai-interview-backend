@@ -1,4 +1,9 @@
 import logging
+import hashlib
+import json
+
+import config
+import llm_client
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -16,6 +21,8 @@ from crud import (
     get_pending_follow_ups,
     get_resume_import_stats,
     get_resume_profile,
+    get_role_recommendation_cache,
+    save_role_recommendation_cache,
     get_resume_version_by_id,
     get_resume_versions,
     record_resume_import_log,
@@ -49,6 +56,7 @@ from services.career_rules import (
 )
 from llm_client import (
     call_llm_for_daily_action_plan,
+    call_llm_for_role_recommendations,
     call_llm_for_fact_tailored_resume,
     call_llm_for_jd_parse,
     call_llm_for_job_interview_questions,
@@ -80,9 +88,11 @@ class CareerService:
     def dashboard(self):
         resume = self._resume()
         jobs = get_jobs_by_user(self.db, self.user_id)
-        vectors = role_matcher.embed_texts([role_matcher.resume_text(resume)] + [role_matcher.job_text(job) for job in jobs]) if resume and jobs else None
+        segments = role_matcher.resume_segments(resume) if resume and jobs else []
+        vectors = role_matcher.embed_texts([part['text'] for part in segments] + [role_matcher.job_text(job) for job in jobs]) if segments else None
+        resume_vector = role_matcher.weighted_resume_vector(segments, vectors[:len(segments)]) if vectors else None
         enriched_jobs = [
-            {**job, "match": score_job_match(resume, job, [vectors[0], vectors[index + 1]] if vectors else False)}
+            {**job, "match": score_job_match(resume, job, [resume_vector, vectors[len(segments) + index]] if vectors else False)}
             for index, job in enumerate(jobs)
         ]
         status_counts = {status: 0 for status in ALLOWED_JOB_STATUSES}
@@ -119,17 +129,56 @@ class CareerService:
             },
         }
 
-    def role_recommendations(self, resume_text: str = "", target_role: str = ""):
+    def role_recommendations(self, resume_text: str = "", target_role: str = "", force_refresh: bool = False):
+        saved = self._resume() or {}
         text = (resume_text or "").strip()
-        if not text:
-            saved = self._resume() or {}
-            text = (saved.get("resumeText") or "").strip()
-            target_role = (target_role or "").strip() or saved.get("targetRole", "")
+        saved_request = bool(saved) and (not text or text == (saved.get("resumeText") or "").strip())
+        text = text or (saved.get("resumeText") or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="请先保存简历后再获取岗位推荐")
-        combined = role_matcher.resume_text({"resumeText": text, "targetRole": target_role})
-        vectors = role_matcher.embed_texts([combined])
-        return role_matcher.recommend_roles(text, target_role, vectors[0] if vectors else None)
+        target_role = (target_role or "").strip() or (saved.get("targetRole", "") if saved_request else "")
+        resume = {**saved, "resumeText": text, "targetRole": target_role} if saved_request else {"resumeText": text, "targetRole": target_role}
+        fingerprint = hashlib.sha256(json.dumps({"strategy_version": "a-b-v2", "resumeText": text, "targetRole": target_role, "facts": resume.get("facts"), "embedding_mode": [config.OLLAMA_EMBEDDING_URL, config.OLLAMA_EMBEDDING_MODEL]}, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+        cached = get_role_recommendation_cache(self.db, self.user_id) if saved_request and not force_refresh else None
+        if cached and cached.get('hash') == fingerprint and isinstance(cached.get('result'), dict):
+            result = dict(cached['result'])
+            result['cached'] = True
+            if result.get('analysisSource') == 'llm':
+                result['analysisSource'] = 'llm_cached'
+            return result
+        segments = role_matcher.resume_segments(resume)
+        roles = role_matcher.load_model()['roles']
+        vectors = role_matcher.embed_texts([part['text'] for part in segments] + [role_matcher.ROLE_PROFILES[role]['prototypeText'] for role in roles]) if segments else None
+        profile = {'segments': segments, 'vectors': vectors[:len(segments)] if vectors else []}
+        profile['vector'] = role_matcher.weighted_resume_vector(segments, profile['vectors'])
+        prototypes = dict(zip(roles, vectors[len(segments):])) if vectors else None
+        result = role_matcher.recommend_roles(text, target_role, profile['vector'], resume, profile, prototypes)
+        result['analysisSource'] = 'embedding' if profile['vector'] is not None else 'rule_fallback'
+        result['cached'] = False
+        llm_config = llm_client.get_effective_llm_config()
+        llm_enabled = bool(llm_config.get('base_url') and llm_config.get('model') and (llm_config.get('api_key') or llm_config.get('provider') == 'custom'))
+        llm_succeeded = False
+        if llm_enabled:
+            try:
+                payload = {'facts': resume.get('facts'), 'resumeText': None if resume.get('facts') else role_matcher.clean_text(text), 'targetRole': target_role, 'recommendations': result['recommendations']}
+                enrichment = call_llm_for_role_recommendations(payload)
+                role_data = enrichment.get('roles') if isinstance(enrichment, dict) else None
+                if not isinstance(enrichment.get('profileSummary'), str) or not isinstance(role_data, dict):
+                    raise ValueError('invalid role recommendation enrichment')
+                for key, value in role_data.items():
+                    if key not in roles or not isinstance(value, dict) or not isinstance(value.get('reason'), str) or not isinstance(value.get('gapSummary'), str) or not isinstance(value.get('evidence'), list) or not all(isinstance(x, str) for x in value['evidence']):
+                        raise ValueError('invalid role recommendation item')
+                result['profileSummary'] = enrichment['profileSummary']
+                for item in result['recommendations']:
+                    if item['role'] in role_data:
+                        item.update({key: role_data[item['role']][key] for key in ('reason', 'evidence', 'gapSummary')})
+                result['analysisSource'] = 'llm'
+                llm_succeeded = True
+            except Exception:
+                logger.warning('岗位推荐解释生成失败，已回退到后端分析', exc_info=True)
+        if saved_request and (llm_succeeded or not llm_enabled):
+            save_role_recommendation_cache(self.db, self.user_id, {'hash': fingerprint, 'result': result})
+        return result
 
     def save_resume(self, resume_text: str, target_role: str, facts: dict | None = None):
         normalized_facts = (

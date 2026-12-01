@@ -937,3 +937,21 @@ def call_llm_for_jd_parse(raw_text: str) -> dict:
         "mustHave": [str(x).strip() for x in (result.get("mustHave") or []) if str(x).strip()][:6],
         "niceToHave": [str(x).strip() for x in (result.get("niceToHave") or []) if str(x).strip()][:6],
     }
+
+
+def call_llm_for_role_recommendations(payload: dict) -> dict:
+    result = _chat_json(
+        "你是岗位推荐解释助手，严格输出 JSON，使用简洁、面向求职者的中文。"
+        "后端已确定分数和排序，禁止修改分数或排序，禁止虚构项目、技能、经历或成果。"
+        "只引用简历中真实的项目名称和实际工作。",
+        "依据以下简历和后端信号输出 JSON，格式为 "
+        '{"profileSummary":"...","roles":{"python":{"reason":"...","evidence":["..."],"gapSummary":"..."}}}。'
+        "profileSummary 用 1–2 句话、最多 80 字概括核心优势和最适合的方向。"
+        "roles 必须包含 java、frontend、python、qa、product_manager、cs_basic 六个岗位。"
+        "每个岗位的 reason 为 1–2 句有依据的说明，最多 80 字；"
+        "evidence 为 0–2 条精炼证据，每条最多 55 字，引用真实项目名称或成果，"
+        "没有相关项目时返回空数组；gapSummary 为一句简洁可操作的建议，最多 55 字。\n"
+        + json.dumps(payload, ensure_ascii=False),
+        0.2,
+    )
+    return result
