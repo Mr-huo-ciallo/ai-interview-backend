@@ -1,6 +1,8 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, LargeBinary
+
+from sqlalchemy.dialects import mysql
 
 from db import Base
 
@@ -76,6 +78,8 @@ class ResumeProfileModel(Base):
     resume_text = Column(Text, nullable=False)
     skills_json = Column(Text, nullable=False, default="[]")
     facts_json = Column(Text, nullable=True)
+    source_template_meta_json = Column(Text, nullable=True)
+    source_docx_blob = Column(LargeBinary().with_variant(mysql.MEDIUMBLOB(), "mysql"), nullable=True)
     role_recommendation_cache_json = Column(Text, nullable=True)
     target_role = Column(String(100), nullable=True)
     created_at = Column(DateTime, default=datetime.now)

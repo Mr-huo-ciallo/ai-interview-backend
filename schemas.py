@@ -138,10 +138,24 @@ class RoleRecommendationRequest(BaseModel):
     forceRefresh: bool = False
 
 
+class TailorSupplementItem(BaseModel):
+    questionId: str = ""
+    targetEntryId: str = ""
+    question: str = ""
+    answer: str = ""
+
+
+class ResumeDraftGenerateRequest(BaseModel):
+    supplements: list[TailorSupplementItem] = Field(default_factory=list)
+    omittedFactIds: list[str] = Field(default_factory=list)
+    persistSupplements: bool = True
+
+
 class ResumeProfileRequest(BaseModel):
     resumeText: str = ""
     targetRole: str = ""
     facts: ResumeFactBank | None = None
+    templateMeta: dict[str, Any] | None = None
 
 
 class ResumeFactsUpdateRequest(BaseModel):
@@ -189,6 +203,7 @@ class ResumeExportDocxRequest(BaseModel):
     content: str = ""
     structuredContent: dict[str, Any] | None = None
     template: str = "classic"
+    citations: list[dict[str, Any]] | None = None
 
 
 class FollowUpCreateRequest(BaseModel):
@@ -234,6 +249,7 @@ class ResumeStructuredData(BaseModel):
 
 
 class ResumeExtractionResult(BaseModel):
+    templateMeta: dict[str, Any] | None = None
     rawText: str
     structured: ResumeStructuredData
     facts: ResumeFactBank = Field(default_factory=ResumeFactBank)

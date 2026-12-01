@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import difflib
+import unicodedata
 import re
 from typing import Any
 
@@ -143,7 +145,64 @@ def _reorder_skills_for_job(skills: list[str], keywords: list[str]) -> list[str]
     return matched + others
 
 
-def build_rule_tailored_draft(resume: dict, job: dict, match: dict) -> dict:
+def _is_cosmetic_only_change(original: str, rewritten: str, keywords: list[str]) -> bool:
+    def normalized(text):
+        return "".join(c.casefold() for c in text if not c.isspace() and not unicodedata.category(c).startswith(("P", "S")))
+    left, right = normalized(original), normalized(rewritten)
+    if left == right:
+        return True
+    introduced = any(k.casefold() in rewritten.casefold() and k.casefold() not in original.casefold() for k in keywords if k)
+    return not introduced and abs(len(left) - len(right)) <= 4 and difflib.SequenceMatcher(None, left, right).ratio() >= 0.94
+
+
+def add_supplement_facts(facts_raw: dict, supplements: list[dict], job: dict, match: dict) -> tuple[dict, set[str]]:
+    facts = normalize_fact_bank(facts_raw)
+    entries = facts["projects"] + facts["experience"]
+    if not entries:
+        return facts, set()
+    keywords = _job_keywords(job, match)
+    entries.sort(key=lambda e: -_keyword_score(str(e), keywords))
+    existing = {item["text"].strip().casefold() for entry in entries for item in entry["facts"]}
+    ids = set(index_fact_bank(facts))
+    added = set()
+    counter = 1
+    for item in supplements:
+        answer = _clean_text(item.get("answer"))
+        if not answer or answer.casefold() in existing:
+            continue
+        while f"sup-{counter}" in ids:
+            counter += 1
+        fact_id = f"sup-{counter}"
+        target = next((entry for entry in entries if entry["id"] == item.get("targetEntryId")), entries[0])
+        target["facts"].append({"id": fact_id, "text": answer, "metrics": extract_metrics_from_text(answer)})
+        ids.add(fact_id)
+        added.add(fact_id)
+        existing.add(answer.casefold())
+    return facts, added
+
+
+def build_rule_tailor_followups(resume: dict, job: dict, match: dict) -> dict:
+    facts = normalize_fact_bank(resume.get("facts"))
+    keywords = _job_keywords(job, match)
+    entries = facts["projects"] + facts["experience"]
+    entries.sort(key=lambda e: -_keyword_score(str(e), keywords))
+    focus = (match.get("missingSkills") or keywords or [job.get("title") or "岗位要求"])
+    questions = []
+    if entries:
+        for i in range(3):
+            entry = entries[i % len(entries)]
+            title = entry.get("name") or entry.get("company") or entry["id"]
+            term = str(focus[i % len(focus)])
+            questions.append({"id": f"q-{i+1}", "targetEntryId": entry["id"], "targetEntryTitle": title,
+                              "focus": term, "question": f"在{title}中，你是否有与{term}相关的具体工作或成果？",
+                              "placeholder": "请描述你的实际贡献、方法和可验证的结果"})
+    indexed = index_fact_bank(facts)
+    omissions = [{"factId": x["factId"], "entryTitle": x["entryTitle"], "text": x["text"], "reason": "与岗位关键词关联较弱，请确认是否删除"}
+                 for x in indexed.values() if keywords and _keyword_score(x["text"], keywords) == 0]
+    return {"source": "rule", "summary": "请补充与目标岗位相关的真实经历，并确认不相关内容。", "questions": questions, "suggestedOmissions": omissions}
+
+
+def build_rule_tailored_draft(resume: dict, job: dict, match: dict, supplements: list[dict] | None = None, omittedFactIds: list[str] | None = None, added_ids: set[str] | None = None) -> dict:
     title = f"{job['company']} · {job['title']} · 事实定制简历"
     baseline_text = (resume.get("resumeText") or "").strip()
     raw_facts = resume.get("facts")
@@ -160,6 +219,7 @@ def build_rule_tailored_draft(resume: dict, job: dict, match: dict) -> dict:
             "validation": {
                 "verified": True,
                 "totalCitations": 0,
+                "rewrittenCount": 0, "omittedCount": 0, "addedCount": 0, "keptCount": 0,
                 "invalidFactIds": [],
                 "unverifiedMetrics": [],
                 "unverifiedEntities": [],
@@ -168,6 +228,14 @@ def build_rule_tailored_draft(resume: dict, job: dict, match: dict) -> dict:
             "structuredContent": None,
         }
 
+    if supplements:
+        raw_facts, new_ids = add_supplement_facts(raw_facts, supplements, job, match)
+        added_ids = (added_ids or set()) | new_ids
+    if omittedFactIds or added_ids:
+        result = verify_and_assemble_tailored_draft(raw_facts, job, match, {}, baseline_text=baseline_text,
+                                                    omitted_fact_ids=omittedFactIds, added_ids=added_ids)
+        result["source"] = "fact_rule"
+        return result
     facts = normalize_fact_bank(raw_facts)
     keywords = _job_keywords(job, match)
     structured = copy.deepcopy(facts)
@@ -191,6 +259,7 @@ def build_rule_tailored_draft(resume: dict, job: dict, match: dict) -> dict:
                 "rewrittenText": fact["text"],
                 "reason": "命中岗位关键词，已前置排序" if score > 0 else "保留原始真实事实",
                 "changed": False,
+                "action": "keep",
                 "status": "verified",
                 "warnings": [],
             })
@@ -210,10 +279,13 @@ def build_rule_tailored_draft(resume: dict, job: dict, match: dict) -> dict:
                 "rewrittenText": fact["text"],
                 "reason": "命中岗位关键词，已前置排序" if score > 0 else "保留原始真实事实",
                 "changed": False,
+                "action": "keep",
                 "status": "verified",
                 "warnings": [],
             })
 
+    for section in ("projects", "experience"):
+        structured[section].sort(key=lambda entry: -sum(_keyword_score(fact["text"], keywords) for fact in entry["facts"]))
     content = fact_bank_to_resume_text(structured)
     return {
         "source": "fact_rule",
@@ -226,6 +298,7 @@ def build_rule_tailored_draft(resume: dict, job: dict, match: dict) -> dict:
         "validation": {
             "verified": True,
             "totalCitations": len(citations),
+            "rewrittenCount": 0, "omittedCount": 0, "addedCount": 0, "keptCount": len(citations),
             "invalidFactIds": [],
             "unverifiedMetrics": [],
             "unverifiedEntities": [],
@@ -256,11 +329,13 @@ def verify_and_assemble_tailored_draft(
     match: dict,
     llm_result: dict,
     baseline_text: str = "",
+    omitted_fact_ids: list[str] | None = None,
+    added_ids: set[str] | None = None,
 ) -> dict:
     facts = normalize_fact_bank(facts_raw)
     baseline = (baseline_text or "").strip() or fact_bank_to_resume_text(facts)
     fact_index = index_fact_bank(facts)
-    allowed_skills = _allowed_skill_lookup(facts, baseline)
+    allowed_skills = _allowed_skill_lookup(facts, baseline + " " + " ".join(x["text"] for x in fact_index.values()))
     keywords = _job_keywords(job, match)
 
     warnings: list[str] = []
@@ -288,7 +363,7 @@ def verify_and_assemble_tailored_draft(
     if unverified_entities:
         warnings.append(f"已拦截事实库中不存在的技能：{', '.join(unverified_entities)}")
     # Append remaining real skills so no user skill is accidentally lost
-    for skill in _reorder_skills_for_job(facts["skills"], keywords):
+    for skill in (_reorder_skills_for_job(facts["skills"], keywords) if len(verified_skills) < 3 else []):
         if skill.casefold() not in seen_skills:
             seen_skills.add(skill.casefold())
             verified_skills.append(skill)
@@ -341,6 +416,12 @@ def verify_and_assemble_tailored_draft(
     citations: list[dict] = []
     fact_ids_used: list[str] = []
 
+    requested = set(omitted_fact_ids or []) | set(llm_result.get("omittedFactIds") or [])
+    omitted = requested & set(fact_index)
+    if fact_index and len(omitted) == len(fact_index):
+        omitted.remove(next(iter(fact_index)))
+    added_ids = added_ids or set()
+
     def process_section(entries: list[dict], section_name: str):
         for entry in entries:
             if section_name == "experience":
@@ -356,8 +437,13 @@ def verify_and_assemble_tailored_draft(
                 rewritten_text = rewrite["rewrittenText"] if rewrite else original_text
                 reason = rewrite["reason"] if rewrite else "保留原始真实事实"
 
+                action = "added" if fact_id in added_ids else "rewrite" if rewrite else "keep"
+                if action == "rewrite" and _is_cosmetic_only_change(original_text, rewritten_text, keywords):
+                    rewritten_text, action, reason = original_text, "keep", "原文已贴合，保持原样"
+                if fact_id in omitted:
+                    action, rewritten_text, reason = "omit", "", "按岗位相关性移除"
                 item_warnings: list[str] = []
-                extra_nums = _find_unverified_numbers(rewritten_text, original_text)
+                extra_nums = _find_unverified_numbers(rewritten_text, original_text + " " + " ".join(fact_index[x]["text"] for x in added_ids if x in fact_index))
                 if extra_nums:
                     for num in extra_nums:
                         if num not in unverified_metrics:
@@ -365,19 +451,23 @@ def verify_and_assemble_tailored_draft(
                     item_warnings.append(f"出现原事实未包含的数字/指标：{', '.join(extra_nums)}")
 
                 status = "warning" if item_warnings else "verified"
-                fact_ids_used.append(fact_id)
+                if action != "omit":
+                    fact_ids_used.append(fact_id)
                 citations.append({
                     "factId": fact_id,
                     "section": section_name,
                     "entryId": entry["id"],
                     "entryTitle": entry_title,
-                    "originalText": original_text,
+                    "originalText": "" if action == "added" else original_text,
                     "rewrittenText": rewritten_text,
+                    "action": action,
                     "reason": reason,
-                    "changed": rewritten_text != original_text,
+                    "changed": action != "keep",
                     "status": status,
                     "warnings": item_warnings,
                 })
+                if action == "omit":
+                    continue
                 rebuilt_facts.append({
                     "id": fact_id,
                     "text": rewritten_text,
@@ -389,6 +479,11 @@ def verify_and_assemble_tailored_draft(
 
     process_section(structured["experience"], "experience")
     process_section(structured["projects"], "projects")
+    for section, order_key in (("projects", "projectOrder"), ("experience", "experienceOrder")):
+        order = llm_result.get(order_key) or []
+        structured[section] = [entry for entry in structured[section] if entry["facts"]]
+        structured[section].sort(key=lambda entry: (order.index(entry["id"]) if entry["id"] in order else len(order),
+                                                     -sum(_keyword_score(f["text"], keywords) for f in entry["facts"])))
 
     if unverified_metrics:
         warnings.append(f"检测到 {len(unverified_metrics)} 处原事实未出现的数字/指标，保存前请核实。")
@@ -408,6 +503,7 @@ def verify_and_assemble_tailored_draft(
         "validation": {
             "verified": verified,
             "totalCitations": len(citations),
+            **{name + "Count": sum(c["action"] == action for c in citations) for name, action in (("rewritten", "rewrite"), ("omitted", "omit"), ("added", "added"), ("kept", "keep"))},
             "invalidFactIds": invalid_fact_ids,
             "unverifiedMetrics": unverified_metrics,
             "unverifiedEntities": unverified_entities,
@@ -436,6 +532,7 @@ def verify_plain_tailored_draft(baseline_text: str, draft: dict) -> dict:
         "validation": {
             "verified": not unverified_metrics,
             "totalCitations": 0,
+            "rewrittenCount": 0, "omittedCount": 0, "addedCount": 0, "keptCount": 0,
             "invalidFactIds": [],
             "unverifiedMetrics": unverified_metrics,
             "unverifiedEntities": [],

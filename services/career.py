@@ -1,9 +1,12 @@
 import logging
 import hashlib
 import json
+from collections import OrderedDict
+from threading import Lock
 
 import config
 import llm_client
+from models import UserModel
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -27,6 +30,8 @@ from crud import (
     get_resume_versions,
     record_resume_import_log,
     save_resume_profile,
+    save_resume_template_source,
+    get_resume_template_source,
     update_job,
     update_job_status,
     update_resume_version,
@@ -42,6 +47,9 @@ from services.resume_facts import (
 from services.resume_import import ResumeImportError, extract_facts_from_resume_text
 from services.resume_tailor import (
     build_fact_tailor_llm_payload,
+    build_rule_tailor_followups,
+    add_supplement_facts,
+    index_fact_bank,
     build_rule_tailored_draft,
     verify_and_assemble_tailored_draft,
     verify_plain_tailored_draft,
@@ -68,6 +76,9 @@ from schemas import JobCreateRequest
 
 
 logger = logging.getLogger(__name__)
+_PENDING_TEMPLATES = OrderedDict()
+_PENDING_LOCK = Lock()
+
 ALLOWED_JOB_STATUSES = {"saved", "applied", "interviewing", "offer", "rejected"}
 
 
@@ -180,7 +191,22 @@ class CareerService:
             save_role_recommendation_cache(self.db, self.user_id, {'hash': fingerprint, 'result': result})
         return result
 
-    def save_resume(self, resume_text: str, target_role: str, facts: dict | None = None):
+    def _pending_template_key(self):
+        user = self.db.query(UserModel).filter(UserModel.id == self.user_id).first()
+        return (self.user_id, user.created_at if user else None)
+
+    def save_uploaded_template(self, template_meta: dict | None, docx_blob: bytes | None):
+        if not template_meta:
+            return
+        key = self._pending_template_key()
+        with _PENDING_LOCK:
+            _PENDING_TEMPLATES[key] = (template_meta, docx_blob)
+            _PENDING_TEMPLATES.move_to_end(key)
+            while len(_PENDING_TEMPLATES) > 100:
+                _PENDING_TEMPLATES.popitem(last=False)
+        save_resume_template_source(self.db, self.user_id, template_meta, docx_blob)
+
+    def save_resume(self, resume_text: str, target_role: str, facts: dict | None = None, template_meta: dict | None = None):
         normalized_facts = (
             normalize_fact_bank(facts, fallback_target_role=target_role)
             if facts is not None
@@ -194,13 +220,15 @@ class CareerService:
         effective_role = (target_role or "").strip()
         if not effective_role and normalized_facts is not None:
             effective_role = normalized_facts["basic"].get("targetRole", "")
-        return save_resume_profile(
-            self.db,
-            self.user_id,
-            cleaned_text,
-            effective_role,
-            facts=normalized_facts,
-        )
+        key = self._pending_template_key()
+        with _PENDING_LOCK:
+            pending = _PENDING_TEMPLATES.pop(key, None)
+        effective_meta = template_meta or (pending[0] if pending else None)
+        result = save_resume_profile(self.db, self.user_id, cleaned_text, effective_role,
+                                     facts=normalized_facts, template_meta=effective_meta)
+        if pending and (template_meta is None or template_meta == pending[0]):
+            save_resume_template_source(self.db, self.user_id, pending[0], pending[1])
+        return result
 
     def get_resume_facts(self):
         resume = self._resume()
@@ -416,27 +444,63 @@ class CareerService:
             logger.warning("职位准备建议 AI 生成失败，已回退到规则建议", exc_info=True)
         return preparation
 
-    def generate_resume_draft(self, job_id: int):
+    def generate_resume_followups(self, job_id: int):
+        resume = self._require_resume("请先保存简历，再生成追问")
+        job = self._job(job_id)
+        match = score_job_match(resume, job)
+        fallback = build_rule_tailor_followups(resume, job, match)
+        config_data = llm_client.get_effective_llm_config()
+        enabled = config_data.get("base_url") and config_data.get("model") and (config_data.get("api_key") or config_data.get("provider") == "custom")
+        if enabled:
+            try:
+                result = llm_client.call_llm_for_resume_tailor_followups(build_fact_tailor_llm_payload(resume, job, match))
+                entries = {e["id"]: e for e in (resume.get("facts") or {}).get("projects", []) + (resume.get("facts") or {}).get("experience", [])}
+                questions = []
+                for q in result.get("questions", []):
+                    if not isinstance(q, dict) or q.get("targetEntryId") not in entries or not q.get("question"):
+                        continue
+                    entry = entries[q["targetEntryId"]]
+                    questions.append({"id": str(q.get("id") or f"q-{len(questions)+1}"),
+                                      "targetEntryId": q["targetEntryId"],
+                                      "targetEntryTitle": entry.get("name") or entry.get("company") or entry["id"],
+                                      "focus": str(q.get("focus") or ""), "question": str(q["question"]),
+                                      "placeholder": str(q.get("placeholder") or "请填写实际经历与成果")})
+                questions = questions[:5]
+                if len(questions) < 3:
+                    raise ValueError("insufficient grounded questions")
+                index = index_fact_bank(resume.get("facts"))
+                omissions = [{"factId": o["factId"], "entryTitle": index[o["factId"]]["entryTitle"],
+                              "text": index[o["factId"]]["text"], "reason": str(o.get("reason") or "与岗位关联较弱")}
+                             for o in result.get("suggestedOmissions", []) if isinstance(o, dict) and o.get("factId") in index]
+                fallback = {"source": "llm", "summary": result.get("summary", ""), "questions": questions, "suggestedOmissions": omissions}
+            except Exception:
+                logger.warning("简历追问生成失败，已回退规则", exc_info=True)
+        return {"jobId": job_id, **fallback}
+
+    def generate_resume_draft(self, job_id: int, data: dict | None = None):
+        data = data or {}
         resume = self._require_resume("请先保存原始简历，再生成定制草稿")
         job = self._job(job_id)
         match = score_job_match(resume, job)
-        baseline_draft = build_rule_tailored_draft(resume, job, match)
-
+        supplements = data.get("supplements") or []
+        omitted = data.get("omittedFactIds") or []
+        added_ids = set()
+        if has_fact_bank_content(resume.get("facts")) and supplements:
+            facts, added_ids = add_supplement_facts(resume["facts"], supplements, job, match)
+            resume = {**resume, "facts": facts}
+            if added_ids and data.get("persistSupplements", True):
+                save_resume_profile(self.db, self.user_id, resume["resumeText"], resume.get("targetRole", ""), facts=facts)
+        baseline_draft = build_rule_tailored_draft(resume, job, match, omittedFactIds=omitted, added_ids=added_ids)
         if baseline_draft["usedFactBank"]:
             try:
-                llm_payload = build_fact_tailor_llm_payload(resume, job, match)
-                llm_result = call_llm_for_fact_tailored_resume(llm_payload)
-                return verify_and_assemble_tailored_draft(
-                    resume["facts"],
-                    job,
-                    match,
-                    llm_result,
-                    baseline_text=baseline_draft["baselineText"],
-                )
+                payload = build_fact_tailor_llm_payload(resume, job, match)
+                payload.update(supplements=supplements, omittedFactIds=omitted)
+                result = call_llm_for_fact_tailored_resume(payload)
+                return verify_and_assemble_tailored_draft(resume["facts"], job, match, result,
+                    baseline_text=baseline_draft["baselineText"], omitted_fact_ids=omitted, added_ids=added_ids)
             except Exception:
                 logger.warning("事实约束定制简历 AI 生成失败，已回退到事实库规则重排", exc_info=True)
                 return baseline_draft
-
         try:
             llm_plain = call_llm_for_tailored_resume(build_job_context(resume, job, match))
             return verify_plain_tailored_draft(resume.get("resumeText", ""), llm_plain)
@@ -495,6 +559,8 @@ class CareerService:
             structured=structured,
             fallback_facts=(resume or {}).get("facts"),
             template=template,
+            source_docx_blob=get_resume_template_source(self.db, self.user_id)[1],
+            citations=(version.get("tailoredMeta") or {}).get("citations"),
         )
         return docx_bytes, build_export_filename(version["title"], "docx")
 
@@ -504,6 +570,7 @@ class CareerService:
         content: str = "",
         structured_content: dict | None = None,
         template: str = "classic",
+        citations: list[dict] | None = None,
     ) -> tuple[bytes, str]:
         resume = self._resume()
         fallback_facts = (resume or {}).get("facts")
@@ -516,6 +583,8 @@ class CareerService:
             structured=structured_content,
             fallback_facts=fallback_facts,
             template=template,
+            source_docx_blob=get_resume_template_source(self.db, self.user_id)[1],
+            citations=citations,
         )
         return docx_bytes, build_export_filename(title or "个人简历", "docx")
 

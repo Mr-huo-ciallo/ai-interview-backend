@@ -1,6 +1,6 @@
 import logging
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 
 from db import get_db
@@ -13,6 +13,7 @@ from schemas import (
     JobJdParseRequest,
     JobStatusRequest,
     ResumeExportDocxRequest,
+    ResumeDraftGenerateRequest,
     ResumeFactsExtractRequest,
     ResumeFactsUpdateRequest,
     ResumeProfileRequest,
@@ -58,7 +59,7 @@ def post_role_recommendations(data: RoleRecommendationRequest, service: CareerSe
 @router.put("/resume")
 def upsert_resume(data: ResumeProfileRequest, service: CareerService = Depends(get_career_service)):
     facts_payload = data.facts.model_dump() if data.facts is not None else None
-    return {"resume": service.save_resume(data.resumeText, data.targetRole, facts=facts_payload)}
+    return {"resume": service.save_resume(data.resumeText, data.targetRole, facts=facts_payload, template_meta=data.templateMeta)}
 
 
 @router.get("/resume/facts")
@@ -136,6 +137,7 @@ async def import_resume_file(
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         await file.close()
+    service.save_uploaded_template(result.templateMeta, content if result.fileType == "docx" else None)
     service.record_import_attempt(
         file_type=result.fileType,
         status="completed",
@@ -225,9 +227,14 @@ def prepare_for_career_job(job_id: int, service: CareerService = Depends(get_car
     return {"jobId": job_id, "preparation": service.prepare_job(job_id)}
 
 
+@router.post("/jobs/{job_id}/resume-followups")
+def generate_resume_followups(job_id: int, service: CareerService = Depends(get_career_service)):
+    return service.generate_resume_followups(job_id)
+
+
 @router.post("/jobs/{job_id}/resume-draft")
-def generate_tailored_resume_draft(job_id: int, service: CareerService = Depends(get_career_service)):
-    return {"jobId": job_id, "draft": service.generate_resume_draft(job_id)}
+def generate_tailored_resume_draft(job_id: int, data: ResumeDraftGenerateRequest | None = Body(default=None), service: CareerService = Depends(get_career_service)):
+    return {"jobId": job_id, "draft": service.generate_resume_draft(job_id, data.model_dump() if data else None)}
 
 
 @router.post("/jobs/{job_id}/interview-questions")
@@ -294,6 +301,7 @@ def export_custom_resume_docx(
         content=data.content,
         structured_content=data.structuredContent,
         template=data.template,
+        citations=data.citations,
     )
     return Response(
         content=docx_bytes,

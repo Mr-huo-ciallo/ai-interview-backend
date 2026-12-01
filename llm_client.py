@@ -802,7 +802,11 @@ def call_llm_for_fact_tailored_resume(payload: dict):
 1. 只能改写下方提供的 factId 对应条目，绝对禁止编造新公司、新项目、新技能、新学历或未出现的数字/指标（百分比、延迟、QPS、金额、人数、年限等）。
 2. selectedSkills 只能从候选人已有技能中选择并按岗位相关度重新排序，不得凭空新增技能。
 3. 改写重点是突出与目标岗位最相关的真实动词、场景和业务价值，保留原始量化数据准确不变。
-4. 只输出合法 JSON，不要使用 markdown 代码块。
+4. 禁止仅修改标点、拆句或无意义替换词语；只有实质突出岗位重点或整合补充事实才放入 rewrites，否则保留原文。
+5. 返回 omittedFactIds 删除低相关事实并尊重用户选择；selectedSkills 只保留岗位相关和核心技能；projectOrder 和 experienceOrder 按相关性排列 ID。
+6. 只输出合法 JSON，不要使用 markdown 代码块。
+用户补充：{json.dumps(payload.get('supplements', []), ensure_ascii=False)}
+用户要求删除：{json.dumps(payload.get('omittedFactIds', []), ensure_ascii=False)}
 
 目标职位：{payload.get('jobTitle', '')}
 公司：{payload.get('company', '')}
@@ -820,6 +824,7 @@ def call_llm_for_fact_tailored_resume(payload: dict):
   "title": "公司 · 职位 · 定制简历",
   "summary": "2~3 句贴合该职位的真实个人简介，不编造数据或年限",
   "selectedSkills": ["按岗位相关度排序的真实技能"],
+  "omittedFactIds": [], "projectOrder": [], "experienceOrder": [],
   "rewrites": [
     {{
       "factId": "必须完全匹配上面方括号中的 factId",
@@ -954,4 +959,12 @@ def call_llm_for_role_recommendations(payload: dict) -> dict:
         + json.dumps(payload, ensure_ascii=False),
         0.2,
     )
+    return result
+
+
+def call_llm_for_resume_tailor_followups(payload: dict):
+    prompt = "根据已有项目和经历及目标岗位提出3到5个具体追问，禁止虚构项目。建议删除低相关事实，factId必须来自输入。仅输出JSON，包含summary、questions（id、targetEntryId、targetEntryTitle、focus、question、placeholder）和suggestedOmissions（factId、entryTitle、text、reason）。\n" + json.dumps(payload, ensure_ascii=False)
+    result = _chat_json("你是严格基于事实的简历顾问，只输出JSON。", prompt, 0.2)
+    if not isinstance(result, dict):
+        raise ValueError("无效追问结果")
     return result

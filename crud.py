@@ -38,6 +38,27 @@ def _parse_facts_json(raw: str | None) -> dict | None:
     return normalize_fact_bank(parsed)
 
 
+def _parse_template_meta(raw):
+    try:
+        value = json.loads(raw) if raw else None
+        return value if isinstance(value, dict) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def save_resume_template_source(db, user_id, template_meta: dict, docx_blob: bytes | None = None):
+    profile = db.query(ResumeProfileModel).filter(ResumeProfileModel.user_id == user_id).first()
+    if profile:
+        profile.source_template_meta_json = json.dumps(template_meta, ensure_ascii=False)
+        profile.source_docx_blob = docx_blob
+        db.commit()
+
+
+def get_resume_template_source(db, user_id) -> tuple[dict | None, bytes | None]:
+    profile = db.query(ResumeProfileModel).filter(ResumeProfileModel.user_id == user_id).first()
+    return (_parse_template_meta(profile.source_template_meta_json), profile.source_docx_blob) if profile else (None, None)
+
+
 def serialize_resume(item: ResumeProfileModel | None):
     if not item:
         return None
@@ -49,6 +70,7 @@ def serialize_resume(item: ResumeProfileModel | None):
         "skills": json.loads(item.skills_json or "[]"),
         "targetRole": item.target_role or "",
         "facts": facts,
+        "templateMeta": _parse_template_meta(item.source_template_meta_json),
         "factsSummary": summarize_fact_bank(facts),
         "updatedAt": item.updated_at.isoformat() if item.updated_at else "",
     }
@@ -82,6 +104,7 @@ def save_resume_profile(
     resume_text: str,
     target_role: str = "",
     facts: dict | None = None,
+    template_meta: dict | None = None,
 ):
     profile = db.query(ResumeProfileModel).filter(ResumeProfileModel.user_id == user_id).first()
     effective_facts = (
@@ -108,6 +131,8 @@ def save_resume_profile(
             target_role=target_role,
         )
         db.add(profile)
+    if template_meta is not None:
+        profile.source_template_meta_json = json.dumps(template_meta, ensure_ascii=False)
     db.commit()
     db.refresh(profile)
     return serialize_resume(profile)

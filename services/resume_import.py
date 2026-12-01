@@ -141,7 +141,9 @@ class LocalTextPdfResumeParser:
             "local_text",
             warnings,
         )
+        layout = _detect_pdf_layout(content)
         return ResumeExtractionResult(
+            templateMeta={"fileType": "pdf", "filename": filename, "layout": layout, "accentColor": "#1e3a5f", "recommendedTemplate": "modern_two_col" if layout == "two_column" else "classic", "hasDocxMaster": False},
             rawText=raw_text,
             structured=structured,
             facts=facts,
@@ -221,6 +223,27 @@ class LocalTextPdfResumeParser:
         return _fallback_structure(raw_text, target_role)
 
 
+def _detect_pdf_layout(content: bytes) -> str:
+    try:
+        reader = PdfReader(BytesIO(content))
+        if reader.is_encrypted:
+            reader.decrypt("")
+        page = reader.pages[0]
+        width = float(page.mediabox.width)
+        left, right = [], []
+        def visit(text, cm, tm, font, size):
+            if text.strip():
+                (left if tm[4] < 0.38 * width else right).append(float(tm[5]))
+        page.extract_text(visitor_text=visit)
+        bands = []
+        for y in sorted(left):
+            if any(abs(y - r) <= 18 for r in right) and all(abs(y - b) > 18 for b in bands):
+                bands.append(y)
+        return "two_column" if len(bands) >= 4 else "single_column"
+    except Exception:
+        return "single_column"
+
+
 class LocalDocxResumeParser:
     def parse(self, content: bytes, filename: str, target_role: str = "") -> ResumeExtractionResult:
         self._validate_file(content, filename)
@@ -232,7 +255,10 @@ class LocalDocxResumeParser:
             warnings,
         )
         estimated_pages = max(1, (len(raw_text) + 1799) // 1800)
+        doc = Document(BytesIO(content))
+        layout = "two_column" if any(len(table.columns) >= 2 for table in doc.tables) else "single_column"
         return ResumeExtractionResult(
+            templateMeta={"fileType": "docx", "filename": filename, "layout": layout, "accentColor": "#1e3a5f", "recommendedTemplate": "original_docx", "hasDocxMaster": True},
             rawText=raw_text,
             structured=structured,
             facts=facts,

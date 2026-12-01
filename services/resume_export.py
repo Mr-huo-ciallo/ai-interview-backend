@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+from copy import deepcopy
 import re
 from urllib.parse import quote
 
@@ -39,6 +40,8 @@ ATS_TEMPLATE_SPECS = {
         "line_spacing": 1.1,
     },
 }
+
+ATS_TEMPLATE_SPECS["modern_two_col"] = dict(ATS_TEMPLATE_SPECS["classic"], name="现代双栏")
 
 _KNOWN_HEADINGS = {
     "个人简介",
@@ -229,16 +232,135 @@ def _add_body_line(doc: Document, text: str, spec: dict, bold: bool = False, ind
     return p
 
 
+def _all_paragraphs(container):
+    paragraphs = list(container.paragraphs)
+    for table in container.tables:
+        seen = set()
+        for row in table.rows:
+            for cell in row.cells:
+                if id(cell._tc) not in seen:
+                    seen.add(id(cell._tc))
+                    paragraphs.extend(_all_paragraphs(cell))
+    return paragraphs
+
+
+def _original_docx(blob, citations):
+    doc = Document(BytesIO(blob))
+    matched = {}
+    def norm(text):
+        return re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE).casefold()
+    for citation in citations or []:
+        action = citation.get("action")
+        old = citation.get("originalText") or ""
+        if action not in ("keep", "rewrite", "omit") or not norm(old):
+            continue
+        paragraph = next((p for p in _all_paragraphs(doc) if norm(old) in norm(p.text)), None)
+        if paragraph is None:
+            continue
+        if action != "omit":
+            matched[citation.get("entryId")] = paragraph
+        if action == "keep":
+            continue
+        if action == "omit":
+            element = paragraph._element
+            element.getparent().remove(element)
+        else:
+            text = paragraph.text
+            replacement = citation.get("rewrittenText") or ""
+            text = text.replace(old, replacement) if old in text else replacement
+            if paragraph.runs:
+                paragraph.runs[0].text = text
+                for run in paragraph.runs[1:]:
+                    run.text = ""
+            else:
+                paragraph.add_run(text)
+    for citation in citations or []:
+        if citation.get("action") != "added" or not citation.get("rewrittenText"):
+            continue
+        neighbor = matched.get(citation.get("entryId"))
+        if neighbor is None:
+            title = citation.get("entryTitle", "").split(" · ")[0]
+            neighbor = next((p for p in _all_paragraphs(doc) if title and title in p.text), None)
+        if neighbor is not None:
+            element = deepcopy(neighbor._element)
+            neighbor._element.addnext(element)
+            from docx.text.paragraph import Paragraph
+            new = Paragraph(element, neighbor._parent)
+            if new.runs:
+                new.runs[0].text = citation["rewrittenText"]
+                for run in new.runs[1:]:
+                    run.text = ""
+            else:
+                new.add_run(citation["rewrittenText"])
+            matched[citation.get("entryId")] = new
+    output = BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
+def _two_column_docx(title, data):
+    doc = Document()
+    table = doc.add_table(rows=1, cols=2)
+    table.autofit = False
+    left, right = table.rows[0].cells
+    left.width, right.width = Mm(52), Mm(116)
+    shading = OxmlElement("w:shd")
+    shading.set(qn("w:fill"), "F1F5F9")
+    left._tc.get_or_add_tcPr().append(shading)
+    facts = data.get("facts") if data["mode"] == "structured" else None
+    if facts:
+        basic = facts["basic"]
+        left.paragraphs[0].add_run(basic["fullName"] or title).bold = True
+        for text in [basic["targetRole"], basic["phone"], basic["email"], basic["location"]]:
+            if text:
+                left.add_paragraph(text)
+        for heading, values in (("专业技能", facts["skills"]), ("教育经历", [" ".join(filter(None, [e["school"], e["degree"], e["major"]])) for e in facts["education"]]), ("证书与荣誉", facts["certifications"])):
+            if values:
+                left.add_paragraph(heading).runs[0].bold = True
+                for value in values:
+                    left.add_paragraph(value)
+        right.paragraphs[0].add_run("个人简介").bold = True
+        if basic["summary"]:
+            right.add_paragraph(basic["summary"])
+        for section, label in (("projects", "项目经历"), ("experience", "工作经历")):
+            if facts[section]:
+                right.add_paragraph(label).runs[0].bold = True
+            for entry in facts[section]:
+                right.add_paragraph(" · ".join(filter(None, [entry.get("name") or entry.get("company"), entry.get("role") or entry.get("title")]))).runs[0].bold = True
+                for fact in entry["facts"]:
+                    right.add_paragraph("• " + fact["text"])
+    else:
+        left.paragraphs[0].text = data.get("headerName") or title
+        for section in data.get("sections", []):
+            if section.get("title"):
+                right.add_paragraph(section["title"]).runs[0].bold = True
+            for line in section.get("lines", []):
+                right.add_paragraph(line)
+    output = BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
 def render_ats_docx(
     title: str,
     content: str,
     structured: dict | None = None,
     fallback_facts: dict | None = None,
     template: str = "classic",
+    source_docx_blob: bytes | None = None,
+    citations: list[dict] | None = None,
 ) -> bytes:
+    if template == "original_docx" and source_docx_blob:
+        try:
+            return _original_docx(source_docx_blob, citations)
+        except Exception:
+            pass
     template_key = resolve_template_name(template)
     spec = ATS_TEMPLATE_SPECS[template_key]
     data = build_ats_document_data(title, content, structured=structured, fallback_facts=fallback_facts)
+
+    if template_key == "modern_two_col":
+        return _two_column_docx(title, data)
 
     doc = Document()
     for section in doc.sections:
