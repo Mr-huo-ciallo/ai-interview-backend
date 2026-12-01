@@ -54,6 +54,7 @@ from services.resume_tailor import (
     verify_and_assemble_tailored_draft,
     verify_plain_tailored_draft,
 )
+from services.weakness_profile import build_user_weakness_profile
 from services import role_matcher
 from services.career_rules import (
     build_daily_action_plan,
@@ -605,6 +606,20 @@ class CareerService:
                 plan = llm_result
         except Exception:
             logger.warning("每日行动计划 AI 生成失败，已回退到规则计划", exc_info=True)
+        profile = build_user_weakness_profile(self.db, self.user_id, limit=5)
+        actions = plan.setdefault("actions", [])
+        if not isinstance(actions, list):
+            actions = plan["actions"] = []
+        if profile["items"] and not any(isinstance(action, dict) and action.get("actionType") == "targeted_practice" for action in actions):
+            top = profile["items"][0]
+            actions.insert(0, {
+                "priority": "P0",
+                "title": f"针对「{top['topic']}」等薄弱项完成一次专项复练",
+                "detail": f"近期模拟面试在「{top['topic']}」累计暴露 {top['count']} 次短板，建议立即完成 5 题靶向巩固。",
+                "actionType": "targeted_practice",
+                "role": top["role"],
+                "topics": [item["topic"] for item in profile["items"][:3]],
+            })
         return plan
 
     def _require_resume(self, detail: str):

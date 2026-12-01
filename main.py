@@ -22,6 +22,7 @@ from routers.career import router as career_router
 from routers.health import router as health_router
 from routers.history import router as history_router
 from routers.llm_settings import router as llm_settings_router
+from routers.practice import router as practice_router
 from routers.questions import router as questions_router
 from routers.reports import router as reports_router
 from routers.tasks import router as tasks_router
@@ -64,6 +65,7 @@ app.include_router(career_router)
 app.include_router(health_router)
 app.include_router(history_router)
 app.include_router(llm_settings_router)
+app.include_router(practice_router)
 app.include_router(questions_router)
 app.include_router(reports_router)
 app.include_router(tasks_router)
