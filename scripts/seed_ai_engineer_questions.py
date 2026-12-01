@@ -46,18 +46,46 @@ def validate(questions, expected_count=None):
     return questions
 
 
+def _coerce_question(q, idx):
+    if not isinstance(q, dict):
+        return q
+    out = dict(q)
+    out['role'] = 'ai_engineer'
+    out['sortOrder'] = idx
+    for field, sep in (('tags', ','), ('keyPoints', '；'), ('followUp', '；'), ('content', '\n'), ('referenceAnswer', '\n')):
+        val = out.get(field)
+        if isinstance(val, list):
+            out[field] = sep.join(str(x).strip() for x in val if str(x).strip())
+        elif val is not None and not isinstance(val, str):
+            out[field] = str(val)
+    return out
+
+
 def generate():
     questions = []
-    for topic in TOPICS:
+    for topic_idx, topic in enumerate(TOPICS):
         prompt = (f'为 AI / 大模型应用开发面试生成主题“{topic}”的 10 道不同中文题目。'
                   '混合 easy、medium、hard 难度及 technical、scenario、project 类型，覆盖原理、场景和真实项目取舍。'
                   '返回 JSON 对象，questions 为数组；每项包含 role（固定 ai_engineer）、type、difficulty、content、'
-                  'tags、keyPoints、referenceAnswer、followUp（均为非空字符串）和正整数 sortOrder。'
+                  'tags（逗号分隔字符串）、keyPoints（分号分隔字符串）、referenceAnswer（字符串）、followUp（分号分隔字符串）和正整数 sortOrder。'
                   '参考答案需准确、具体，关键点与追问应有区分度。')
-        raw = llm_client._chat_completion('你是资深大模型应用开发面试官，只返回 JSON。', prompt, 0.6, timeout=180, json_mode=True)
-        data = json.loads(raw)
-        batch = data.get('questions') if isinstance(data, dict) else None
-        validate(batch, 10)
+        batch = None
+        last_err = None
+        for _attempt in range(3):
+            try:
+                raw = llm_client._chat_completion('你是资深大模型应用开发面试官，只返回 JSON。', prompt, 0.6, timeout=180, json_mode=True)
+                data = json.loads(raw)
+                cand = data.get('questions') if isinstance(data, dict) else None
+                if not isinstance(cand, list):
+                    raise ValueError('questions is not a list')
+                cand = [_coerce_question(item, topic_idx * 10 + i + 1) for i, item in enumerate(cand[:10])]
+                validate(cand, 10)
+                batch = cand
+                break
+            except Exception as exc:
+                last_err = exc
+        if batch is None:
+            raise ValueError(f'Topic {topic} failed after 3 attempts: {last_err}')
         questions.extend(batch)
     for index, question in enumerate(questions, 1):
         question['sortOrder'] = index
