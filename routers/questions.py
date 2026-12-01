@@ -1,7 +1,9 @@
 import logging
+import unicodedata
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 
 from crud import (
     add_question,
@@ -15,6 +17,7 @@ from db import get_db
 from dependencies import get_optional_current_user, require_admin_user
 from llm_client import call_llm_for_followup
 from llm_payloads import build_question_context
+from models import InterviewQuestionModel
 from rate_limit import create_rate_limiter
 from schemas import FollowUpRequest, QuestionCreateRequest
 from scoring.config import SUPPORTED_ROLES
@@ -104,6 +107,98 @@ def admin_add_question(
         "message": "question added successfully",
         "question": add_question(db, data.model_dump()),
     }
+
+
+class QuestionBatchDeleteRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=200)
+
+
+class QuestionImportRequest(BaseModel):
+    questions: list[QuestionCreateRequest] = Field(min_length=1, max_length=200)
+
+
+def _normalized_content(content: str) -> str:
+    return "".join(
+        char for char in content.lower()
+        if not char.isspace() and not unicodedata.category(char).startswith("P")
+    )
+
+
+def _blank(value: Optional[str]) -> bool:
+    return not value or not value.strip()
+
+
+@router.get("/api/admin/questions/audit")
+def admin_audit_questions(_admin_user=Depends(require_admin_user), db=Depends(get_db)):
+    questions = db.query(InterviewQuestionModel).order_by(InterviewQuestionModel.id).all()
+    summary = {"missingKeyPoints": 0, "missingReferenceAnswer": 0, "missingFollowUp": 0}
+    roles = {}
+    groups = {}
+    for question in questions:
+        role = roles.setdefault(question.role, {
+            "role": question.role, "total": 0,
+            "byDifficulty": {key: 0 for key in ("easy", "medium", "hard")},
+            "byType": {key: 0 for key in ("technical", "scenario", "project")},
+            **dict.fromkeys(summary, 0),
+        })
+        role["total"] += 1
+        if question.difficulty in role["byDifficulty"]:
+            role["byDifficulty"][question.difficulty] += 1
+        if question.type in role["byType"]:
+            role["byType"][question.type] += 1
+        missing = {
+            "missingKeyPoints": _blank(question.key_points),
+            "missingReferenceAnswer": _blank(question.reference_answer_basic) and _blank(question.reference_answer_good),
+            "missingFollowUp": _blank(question.followup_focus) and _blank(question.followup_examples),
+        }
+        for key, is_missing in missing.items():
+            summary[key] += int(is_missing)
+            role[key] += int(is_missing)
+        groups.setdefault((question.role, _normalized_content(question.content)), []).append({
+            "id": question.id, "content": question.content,
+            "type": question.type, "difficulty": question.difficulty,
+        })
+    duplicates = [
+        {"role": role, "count": len(items), "items": items}
+        for (role, _), items in groups.items() if len(items) >= 2
+    ]
+    return {
+        "totalQuestions": len(questions), "missingSummary": summary,
+        "byRole": sorted(roles.values(), key=lambda role: (-role["total"], role["role"])),
+        "duplicateGroups": duplicates[:50],
+    }
+
+
+@router.post("/api/admin/questions/batch-delete")
+def admin_batch_delete_questions(data: QuestionBatchDeleteRequest, _admin_user=Depends(require_admin_user), db=Depends(get_db)):
+    count = db.query(InterviewQuestionModel).filter(InterviewQuestionModel.id.in_(data.ids)).delete(synchronize_session=False)
+    db.commit()
+    return {"deletedCount": count}
+
+
+@router.post("/api/admin/questions/import")
+def admin_import_questions(data: QuestionImportRequest, _admin_user=Depends(require_admin_user), db=Depends(get_db)):
+    existing = {
+        (role, _normalized_content(content))
+        for role, content in db.query(InterviewQuestionModel.role, InterviewQuestionModel.content).all()
+    }
+    inserted = 0
+    for question in data.questions:
+        key = (question.role, _normalized_content(question.content))
+        if key in existing:
+            continue
+        existing.add(key)
+        db.add(InterviewQuestionModel(
+            role=question.role, type=question.type, content=question.content,
+            sort_order=question.sortOrder, difficulty=question.difficulty, tags=question.tags,
+            key_points=question.keyPoints, scoring_focus=question.scoringFocus,
+            reference_answer_basic=question.referenceAnswerBasic,
+            reference_answer_good=question.referenceAnswerGood,
+            followup_focus=question.followupFocus, followup_examples=question.followupExamples,
+        ))
+        inserted += 1
+    db.commit()
+    return {"submitted": len(data.questions), "inserted": inserted, "skipped": len(data.questions) - inserted}
 
 
 @router.put("/api/admin/questions/{question_id}")
