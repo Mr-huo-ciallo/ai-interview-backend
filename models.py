@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, LargeBinary
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, LargeBinary, Float
 
 from sqlalchemy.dialects import mysql
 
@@ -191,3 +191,23 @@ class ResumeImportLogModel(Base):
     page_count = Column(Integer, nullable=False, default=0, server_default="0")
     warning_count = Column(Integer, nullable=False, default=0, server_default="0")
     created_at = Column(DateTime, default=datetime.now)
+
+
+class LlmCallLog(Base):
+    __tablename__ = "llm_call_logs"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    feature = Column(String(64), nullable=False, default="general", index=True)
+    provider = Column(String(64), nullable=False, default="system")
+    model = Column(String(128), nullable=False, default="")
+    status = Column(String(16), nullable=False, default="success", index=True)
+    error_category = Column(String(64), nullable=True)
+    error_message = Column(String(500), nullable=True)
+    latency_ms = Column(Integer, nullable=False, default=0)
+    prompt_tokens = Column(Integer, nullable=False, default=0)
+    completion_tokens = Column(Integer, nullable=False, default=0)
+    total_tokens = Column(Integer, nullable=False, default=0)
+    token_estimated = Column(Boolean, nullable=False, default=False)
+    estimated_cost_cny = Column(Float, nullable=False, default=0.0)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)

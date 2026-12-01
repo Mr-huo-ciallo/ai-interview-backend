@@ -8,6 +8,9 @@ import time
 
 import httpx
 
+from services.llm_monitor import (use_llm_context, record_llm_call, estimate_tokens,
+                                  estimate_llm_cost_cny, classify_llm_error, feature_context)
+
 
 logger = logging.getLogger(__name__)
 _REAL_HTTPX_CLIENT = httpx.Client
@@ -132,7 +135,7 @@ def _should_use_json_mode(config: dict) -> bool:
     return (config.get("provider") or "").lower() in JSON_MODE_PROVIDERS
 
 
-def _chat_completion(
+def _chat_completion_raw(
     system_prompt: str,
     user_prompt: str,
     temperature: float,
@@ -174,7 +177,7 @@ def _chat_completion(
             for block in blocks
             if isinstance(block, dict) and block.get("type") == "text"
         ]
-        return _strip_code_fence("\n".join(text_parts))
+        return _strip_code_fence("\n".join(text_parts)), data
 
     body = {
         "model": model,
@@ -198,7 +201,33 @@ def _chat_completion(
         response.raise_for_status()
         data = response.json()
 
-    return _strip_code_fence(data["choices"][0]["message"]["content"])
+    return _strip_code_fence(data["choices"][0]["message"]["content"]), data
+
+
+def _chat_completion(system_prompt: str, user_prompt: str, temperature: float, timeout: float = 60.0, json_mode: bool = False) -> str:
+    config = get_effective_llm_config()
+    started = time.perf_counter()
+    fields = {"provider": config.get("provider") or "system", "model": config.get("model") or ""}
+    try:
+        result, data = _chat_completion_raw(system_prompt, user_prompt, temperature, timeout, json_mode)
+        usage = data.get("usage") or {}
+        prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
+        completion = usage.get("completion_tokens", usage.get("output_tokens"))
+        estimated = prompt is None or completion is None
+        if estimated:
+            prompt = estimate_tokens(system_prompt + user_prompt)
+            completion = estimate_tokens(result)
+        total = usage.get("total_tokens", prompt + completion) if not estimated else prompt + completion
+        fields.update(status="success", prompt_tokens=prompt, completion_tokens=completion, total_tokens=total,
+                      token_estimated=estimated, estimated_cost_cny=estimate_llm_cost_cny(fields["model"], prompt, completion))
+    except Exception as exc:
+        fields.update(status="error", error_category=classify_llm_error(exc), error_message=str(exc)[:500])
+        fields["latency_ms"] = round((time.perf_counter() - started) * 1000)
+        record_llm_call(**fields)
+        raise
+    fields["latency_ms"] = round((time.perf_counter() - started) * 1000)
+    record_llm_call(**fields)
+    return result
 
 
 def _safe_status_hint(status_code: int) -> str:
@@ -216,6 +245,7 @@ def _safe_status_hint(status_code: int) -> str:
     return f"API 返回错误状态码 {status_code}"
 
 
+@feature_context("llm_test")
 def test_llm_connection(config: dict) -> dict:
     started_at = time.perf_counter()
     try:
@@ -387,6 +417,7 @@ def build_prompt(payload: dict) -> str:
 """.strip()
 
 
+@feature_context("interview_report")
 def call_llm_for_feedback(payload: dict):
     prompt = build_prompt(payload)
     result = _chat_json(
@@ -441,6 +472,7 @@ def build_keypoint_judgement_prompt(questions: list[dict]) -> str:
 """.strip()
 
 
+@feature_context("interview_report")
 def call_llm_for_keypoint_judgement(questions: list[dict]) -> dict:
     return _chat_json(
         "你是严格输出 JSON 的面试评分标注员，只判断要点覆盖情况并摘录原文证据，不打分。",
@@ -592,6 +624,7 @@ def build_followup_prompt(payload: dict) -> str:
 """.strip()
 
 
+@feature_context("interview_followup")
 def call_llm_for_followup(payload: dict) -> str:
     followup_mode = detect_followup_mode(payload)
     logger.debug("当前追问模式 mode=%s", followup_mode)
@@ -637,6 +670,7 @@ def build_profile_summary_prompt(payload: dict) -> str:
 """.strip()
 
 
+@feature_context("general")
 def call_llm_for_profile_summary(payload: dict):
     prompt = build_profile_summary_prompt(payload)
     result = _chat_json(
@@ -651,6 +685,7 @@ def call_llm_for_profile_summary(payload: dict):
     }
 
 
+@feature_context("resume_parse")
 def call_llm_for_resume_extraction(resume_text: str, output_schema: dict):
     prompt = f"""
 你是一名简历信息抽取助手。请把候选人简历转换为指定 JSON Schema。
@@ -674,6 +709,7 @@ JSON Schema：
     )
 
 
+@feature_context("job_match")
 def call_llm_for_job_preparation(payload: dict):
     prompt = f"""
 你是一名求职辅导助手。请基于候选人简历、目标职位和规则匹配结果，生成求职准备建议。
@@ -712,6 +748,7 @@ def call_llm_for_job_preparation(payload: dict):
     }
 
 
+@feature_context("general")
 def call_llm_for_daily_action_plan(payload: dict):
     prompt = f"""
 你是一名求职 Agent。请根据候选人简历状态、职位列表和规则初稿，给出今天最可执行的求职行动计划。
@@ -757,6 +794,7 @@ def call_llm_for_daily_action_plan(payload: dict):
     return {"source": "llm", "summary": result.get("summary", ""), "actions": normalized_actions}
 
 
+@feature_context("resume_tailor")
 def call_llm_for_tailored_resume(payload: dict):
     prompt = f"""
 你是一名简历优化助手。请仅基于原始简历真实存在的信息，生成适配目标职位的中文简历草稿。
@@ -789,6 +827,7 @@ def call_llm_for_tailored_resume(payload: dict):
     return {"source": "llm", "title": result.get("title", "JD 定制简历草稿"), "content": result["content"]}
 
 
+@feature_context("resume_tailor")
 def call_llm_for_fact_tailored_resume(payload: dict):
     indexed_facts = payload.get("indexedFacts") or []
     facts_lines = [
@@ -845,6 +884,7 @@ def call_llm_for_fact_tailored_resume(payload: dict):
     return result
 
 
+@feature_context("interview_followup")
 def call_llm_for_job_interview_questions(payload: dict):
     is_product_manager = _is_product_manager(payload)
     interviewer = "产品经理面试官" if is_product_manager else "技术面试官"
@@ -900,6 +940,7 @@ def call_llm_for_job_interview_questions(payload: dict):
     return normalized
 
 
+@feature_context("job_match")
 def call_llm_for_jd_parse(raw_text: str) -> dict:
     prompt = f"""
 你是一名招聘 JD 结构化解析助手。请把下面的原始职位描述（JD）解析为标准 JSON。
@@ -945,6 +986,7 @@ def call_llm_for_jd_parse(raw_text: str) -> dict:
     }
 
 
+@feature_context("role_recommend")
 def call_llm_for_role_recommendations(payload: dict) -> dict:
     result = _chat_json(
         "你是岗位推荐解释助手，严格输出 JSON，使用简洁、面向求职者的中文。"
@@ -963,6 +1005,7 @@ def call_llm_for_role_recommendations(payload: dict) -> dict:
     return result
 
 
+@feature_context("resume_tailor_followup")
 def call_llm_for_resume_tailor_followups(payload: dict):
     prompt = """
 任务：为已有项目和经历收集可以直接扩展成简历 bullet 的真实素材，生成 3~5 条素材补充引导。

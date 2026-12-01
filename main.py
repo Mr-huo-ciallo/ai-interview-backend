@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from config import validate_runtime_config
 from observability import RequestLoggingMiddleware, configure_logging, get_request_id
+from routers.admin_ops import router as admin_ops_router
 from routers.auth import router as auth_router
 from routers.career import router as career_router
 from routers.health import router as health_router
@@ -45,6 +46,7 @@ app.add_middleware(
 )
 app.add_middleware(RequestLoggingMiddleware)
 
+app.include_router(admin_ops_router)
 app.include_router(auth_router)
 app.include_router(career_router)
 app.include_router(health_router)

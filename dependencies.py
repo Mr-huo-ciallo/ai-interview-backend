@@ -7,6 +7,7 @@ from auth_utils import decode_access_token
 from crud import get_user_by_id
 from db import get_db
 from llm_client import reset_runtime_llm_config, set_runtime_llm_config
+from services.llm_monitor import set_llm_call_context, reset_llm_call_context
 from services.llm_settings import get_user_active_llm_runtime_config
 
 
@@ -43,14 +44,14 @@ async def require_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
     user = resolve_token_user(credentials, db)
     active_llm_config = get_user_active_llm_runtime_config(db, user.id)
-    if not active_llm_config:
-        yield user
-        return
-    token = set_runtime_llm_config(active_llm_config)
+    context_token = set_llm_call_context(user_id=user.id)
+    token = set_runtime_llm_config(active_llm_config) if active_llm_config else None
     try:
         yield user
     finally:
-        reset_runtime_llm_config(token)
+        if token is not None:
+            reset_runtime_llm_config(token)
+        reset_llm_call_context(context_token)
 
 
 async def get_optional_current_user(
@@ -64,14 +65,14 @@ async def get_optional_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录凭证格式无效")
     user = resolve_token_user(credentials, db)
     active_llm_config = get_user_active_llm_runtime_config(db, user.id)
-    if not active_llm_config:
-        yield user
-        return
-    token = set_runtime_llm_config(active_llm_config)
+    context_token = set_llm_call_context(user_id=user.id)
+    token = set_runtime_llm_config(active_llm_config) if active_llm_config else None
     try:
         yield user
     finally:
-        reset_runtime_llm_config(token)
+        if token is not None:
+            reset_runtime_llm_config(token)
+        reset_llm_call_context(context_token)
 
 
 def require_admin_user(current_user=Depends(require_current_user)):
