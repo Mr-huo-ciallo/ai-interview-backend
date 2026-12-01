@@ -36,6 +36,7 @@ from crud import (
     update_job_status,
     update_resume_version,
 )
+from services.career_analytics import build_career_analytics
 from services.resume_export import build_export_filename, render_ats_docx
 from services.resume_facts import (
     empty_fact_bank,
@@ -97,16 +98,23 @@ class CareerService:
             raise HTTPException(status_code=404, detail="职位不存在")
         return job
 
-    def dashboard(self):
-        resume = self._resume()
+    def _enriched_jobs(self, resume):
         jobs = get_jobs_by_user(self.db, self.user_id)
         segments = role_matcher.resume_segments(resume) if resume and jobs else []
-        vectors = role_matcher.embed_texts([part['text'] for part in segments] + [role_matcher.job_text(job) for job in jobs]) if segments else None
+        vectors = role_matcher.embed_texts([part["text"] for part in segments] + [role_matcher.job_text(job) for job in jobs]) if segments else None
         resume_vector = role_matcher.weighted_resume_vector(segments, vectors[:len(segments)]) if vectors else None
-        enriched_jobs = [
+        return [
             {**job, "match": score_job_match(resume, job, [resume_vector, vectors[len(segments) + index]] if vectors else False)}
             for index, job in enumerate(jobs)
         ]
+
+    def analytics(self):
+        resume = self._resume()
+        return build_career_analytics(self.db, self.user_id, resume, self._enriched_jobs(resume))
+
+    def dashboard(self):
+        resume = self._resume()
+        enriched_jobs = self._enriched_jobs(resume)
         status_counts = {status: 0 for status in ALLOWED_JOB_STATUSES}
         for job in enriched_jobs:
             status = job["applicationStatus"]

@@ -41,6 +41,11 @@ def get_career_service(current_user=Depends(require_current_user), db=Depends(ge
     return CareerService(db, current_user.id)
 
 
+@router.get("/analytics")
+def get_career_analytics(service: CareerService = Depends(get_career_service)):
+    return service.analytics()
+
+
 @router.get("/dashboard")
 def get_career_dashboard(service: CareerService = Depends(get_career_service)):
     return service.dashboard()
