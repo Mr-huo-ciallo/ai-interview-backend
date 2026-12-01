@@ -8,9 +8,11 @@ def register_and_login(client, username):
     return {"Authorization": f"Bearer {response.json()['accessToken']}"}
 
 
-def build_text_pdf(text: str):
+def build_text_pdf(text: str, stream_override: bytes | None = None):
     escaped = text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
     stream = f"BT /F1 12 Tf 72 720 Td ({escaped}) Tj ET".encode("ascii")
+    if stream_override is not None:
+        stream = stream_override
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -36,6 +38,43 @@ def build_text_pdf(text: str):
     )
     return output.getvalue()
 
+
+def test_two_column_pdf_extracts_each_column_contiguously():
+    from services.resume_import import LocalTextPdfResumeParser, _detect_pdf_layout
+
+    left = ["LEFT_SKILL_1", "LEFT_SKILL_2", "LEFT_EDU_1", "LEFT_EDU_2"]
+    right = ["RIGHT_EXP_1", "RIGHT_EXP_2", "RIGHT_PROJ_1", "RIGHT_PROJ_2"]
+    commands = []
+    for index, (sidebar, main) in enumerate(zip(left, right)):
+        y = 720 - index * 24
+        commands.extend(f"BT /F1 12 Tf {x} {y} Td ({text}) Tj ET" for x, text in ((40, sidebar), (260, main)))
+    pdf = build_text_pdf("", "\n".join(commands).encode("ascii"))
+
+    assert _detect_pdf_layout(pdf) == "two_column"
+    raw_text, _, _ = LocalTextPdfResumeParser._extract_text(pdf)
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    assert lines == left + right or lines == right + left
+
+
+
+def test_column_detector_accepts_missing_or_incomplete_matrices():
+    from services.resume_import import _detect_page_columns
+
+    class Page:
+        mediabox = type("Box", (), {"width": 600})()
+
+        def __init__(self, matrix):
+            self.matrix = matrix
+
+        def extract_text(self, visitor_text):
+            for y in (100, 150, 200, 250):
+                visitor_text("left", self.matrix, [1, 0, 0, 1, 40, y], None, 10)
+                visitor_text("right", self.matrix, [1, 0, 0, 1, 300, y + 5], None, 10)
+
+    for matrix in (None, [], [1, 0, 0, 1, 10]):
+        split, fragments = _detect_page_columns(Page(matrix))
+        assert split is not None
+        assert fragments[0][:2] == (40, 100)
 
 def test_resume_pdf_import_requires_login(client):
     response = client.post(

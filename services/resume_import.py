@@ -191,7 +191,9 @@ class LocalTextPdfResumeParser:
         empty_pages = 0
         for page_number, page in enumerate(reader.pages, start=1):
             try:
-                page_text = page.extract_text(extraction_mode="layout") or ""
+                page_text = _extract_two_column_page_text(page)
+                if page_text is None:
+                    page_text = page.extract_text(extraction_mode="layout") or ""
             except Exception:
                 try:
                     page_text = page.extract_text() or ""
@@ -223,23 +225,67 @@ class LocalTextPdfResumeParser:
         return _fallback_structure(raw_text, target_role)
 
 
+def _detect_page_columns(page):
+    """Return the column split and positioned fragments, if the page has two columns."""
+    fragments = []
+
+    def visit(text, cm, tm, font, size):
+        if text.strip():
+            # PDF text coordinates are transformed by the current transformation matrix.
+            if cm is None or len(cm) != 6:
+                x, y = tm[4], tm[5]
+            else:
+                x = tm[4] * cm[0] + tm[5] * cm[2] + cm[4]
+                y = tm[4] * cm[1] + tm[5] * cm[3] + cm[5]
+            fragments.append((float(x), float(y), text))
+
+    try:
+        page.extract_text(visitor_text=visit)
+        width = float(page.mediabox.width)
+    except Exception:
+        return None, []
+    if len(fragments) < 8:
+        return None, fragments
+
+    # Test candidate gutters between observed text starts, preferring the widest gap.
+    xs = sorted({x for x, _, _ in fragments})
+    candidates = [(right - left, (left + right) / 2) for left, right in zip(xs, xs[1:])
+                  if width * 0.28 <= (left + right) / 2 <= width * 0.55]
+    splits = [split for _, split in sorted(candidates, reverse=True)] + [width * 0.38]
+    for split in splits:
+        left = sorted((y for x, y, _ in fragments if x < split), reverse=True)
+        right = [y for x, y, _ in fragments if x >= split]
+        bands = []
+        for y in left:
+            if any(abs(y - other) <= 18 for other in right) and all(abs(y - band) > 18 for band in bands):
+                bands.append(y)
+        if len(bands) >= 4:
+            return split, fragments
+    return None, fragments
+
+
+def _extract_two_column_page_text(page):
+    split, fragments = _detect_page_columns(page)
+    if split is None:
+        return None
+
+    columns = []
+    for column in ([f for f in fragments if f[0] < split], [f for f in fragments if f[0] >= split]):
+        lines = []
+        for x, y, text in sorted(column, key=lambda fragment: -fragment[1]):
+            if not lines or abs(y - lines[-1][0]) > 5:
+                lines.append((y, []))
+            lines[-1][1].append((x, text))
+        columns.append("\n".join(" ".join(text.strip() for _, text in sorted(parts)) for _, parts in lines))
+    return "\n\n".join(columns)
+
+
 def _detect_pdf_layout(content: bytes) -> str:
     try:
         reader = PdfReader(BytesIO(content))
-        if reader.is_encrypted:
-            reader.decrypt("")
-        page = reader.pages[0]
-        width = float(page.mediabox.width)
-        left, right = [], []
-        def visit(text, cm, tm, font, size):
-            if text.strip():
-                (left if tm[4] < 0.38 * width else right).append(float(tm[5]))
-        page.extract_text(visitor_text=visit)
-        bands = []
-        for y in sorted(left):
-            if any(abs(y - r) <= 18 for r in right) and all(abs(y - b) > 18 for b in bands):
-                bands.append(y)
-        return "two_column" if len(bands) >= 4 else "single_column"
+        if reader.is_encrypted and not reader.decrypt(""):
+            return "single_column"
+        return "two_column" if any(_detect_page_columns(page)[0] is not None for page in reader.pages) else "single_column"
     except Exception:
         return "single_column"
 
