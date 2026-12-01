@@ -1,7 +1,7 @@
 """Owner-scoped real interview reviews and targeted practice."""
+from time_utils import utc_now_naive
 import json
 import re
-from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -139,7 +139,7 @@ def update_review(review_id: int, data: ReviewUpdate, current_user=Depends(requi
         review.summary_json = None
     for key, value in changes.items():
         setattr(review, FIELDS.get(key, key), value)
-    review.updated_at = datetime.utcnow()
+    review.updated_at = utc_now_naive()
     db.commit()
     db.refresh(review)
     return {"review": serialize(review)}
@@ -165,7 +165,7 @@ def analyze_review(review_id: int, current_user=Depends(require_current_user), d
     except Exception:
         summary = fallback_summary(review.raw_notes)
     review.summary_json = json.dumps(summary, ensure_ascii=False)
-    review.updated_at = datetime.utcnow()
+    review.updated_at = utc_now_naive()
     db.commit()
     db.refresh(review)
     return {"review": serialize(review)}

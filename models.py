@@ -1,3 +1,4 @@
+from time_utils import utc_now_naive
 from datetime import datetime
 
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, LargeBinary, Float
@@ -210,7 +211,7 @@ class LlmCallLog(Base):
     total_tokens = Column(Integer, nullable=False, default=0)
     token_estimated = Column(Boolean, nullable=False, default=False)
     estimated_cost_cny = Column(Float, nullable=False, default=0.0)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, nullable=False, default=utc_now_naive, index=True)
 
 
 class AsyncJob(Base):
@@ -227,8 +228,8 @@ class AsyncJob(Base):
     payload_json = Column(Text, nullable=False)
     result_json = Column(Text, nullable=True)
     error_message = Column(String(500), nullable=True)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
-    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=utc_now_naive, index=True)
+    updated_at = Column(DateTime, nullable=False, default=utc_now_naive)
     finished_at = Column(DateTime, nullable=True)
 
 
@@ -246,5 +247,5 @@ class RealInterviewReviewModel(Base):
     result = Column(String(32), nullable=False, default="pending")
     raw_notes = Column(Text, nullable=False)
     summary_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
-    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=utc_now_naive, index=True)
+    updated_at = Column(DateTime, nullable=False, default=utc_now_naive)

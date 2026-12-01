@@ -120,3 +120,35 @@ def test_resume_draft_ownership_and_success(client, monkeypatch):
     assert response.status_code == 200
     result = wait_for(client, owner, response.json()["taskId"], "succeeded")
     assert result["result"] == {"jobId": job_id, "draft": {"content": "draft"}}
+
+
+def test_cancel_pending_and_filter(client, monkeypatch):
+    owner = login(client, "task_cancel_owner")
+    other = login(client, "task_cancel_other")
+    monkeypatch.setattr(task_queue, "enqueue", lambda task_id: None)
+    task_id = submit(client, owner)
+    pending_id = submit(client, owner)
+    assert client.post(f"/api/tasks/{task_id}/cancel", headers=other).status_code == 404
+    response = client.post(f"/api/tasks/{task_id}/cancel", headers=owner)
+    assert response.status_code == 200
+    task = response.json()
+    assert task["status"] == "cancelled" and task["stageLabel"] == "已取消"
+    assert task["finishedAt"] == task["updatedAt"]
+    assert client.post(f"/api/tasks/{task_id}/cancel", headers=owner).status_code == 400
+    filtered = client.get("/api/tasks", params={"status": "cancelled"}, headers=owner).json()["tasks"]
+    assert [item["taskId"] for item in filtered] == [task_id]
+    task_queue._run(task_id)
+    assert client.get(f"/api/tasks/{task_id}", headers=owner).json()["status"] == "cancelled"
+    assert client.get(f"/api/tasks/{pending_id}", headers=owner).json()["status"] == "pending"
+
+
+@pytest.mark.parametrize("status", ["running", "succeeded", "failed"])
+def test_cancel_non_pending(client, monkeypatch, status):
+    headers = login(client, f"task_cancel_{status}")
+    monkeypatch.setattr(task_queue, "enqueue", lambda task_id: None)
+    task_id = submit(client, headers)
+    with db.SessionLocal.begin() as session:
+        session.get(AsyncJob, task_id).status = status
+    response = client.post(f"/api/tasks/{task_id}/cancel", headers=headers)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "仅排队中的任务可以取消"

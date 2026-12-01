@@ -1,6 +1,6 @@
 """Process-local workers backed by persistent job records."""
+from time_utils import utc_now_naive
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 import json
 import logging
 import threading
@@ -61,7 +61,7 @@ class TaskQueueManager:
 
     def recover_stale_running_jobs(self):
         with database.SessionLocal() as session:
-            now = datetime.utcnow()
+            now = utc_now_naive()
             session.query(AsyncJob).filter(AsyncJob.status == "running").update(
                 {AsyncJob.status: "pending", AsyncJob.stage_label: "等待处理中", AsyncJob.updated_at: now},
                 synchronize_session=False,
@@ -87,6 +87,21 @@ class TaskQueueManager:
         self.enqueue(job.id)
         return job
 
+    def cancel_job(self, db, user_id, task_id):
+        job = db.query(AsyncJob).filter_by(id=task_id, user_id=user_id).first()
+        if not job:
+            raise HTTPException(status_code=404, detail="任务不存在")
+        now = utc_now_naive()
+        changed = db.query(AsyncJob).filter_by(id=task_id, user_id=user_id, status="pending").update({
+            AsyncJob.status: "cancelled", AsyncJob.stage_label: "已取消",
+            AsyncJob.finished_at: now, AsyncJob.updated_at: now,
+        }, synchronize_session=False)
+        if not changed:
+            raise HTTPException(status_code=400, detail="仅排队中的任务可以取消")
+        db.commit()
+        db.refresh(job)
+        return job
+
     def retry_job(self, db, user_id, task_id):
         job = db.query(AsyncJob).filter_by(id=task_id, user_id=user_id).first()
         if not job:
@@ -94,7 +109,7 @@ class TaskQueueManager:
         changed = db.query(AsyncJob).filter_by(id=task_id, user_id=user_id, status="failed").update({
             AsyncJob.status: "pending", AsyncJob.attempt: 0, AsyncJob.progress: 0,
             AsyncJob.stage_label: "等待重新处理", AsyncJob.error_message: None,
-            AsyncJob.result_json: None, AsyncJob.finished_at: None, AsyncJob.updated_at: datetime.utcnow(),
+            AsyncJob.result_json: None, AsyncJob.finished_at: None, AsyncJob.updated_at: utc_now_naive(),
         }, synchronize_session=False)
         if not changed:
             raise HTTPException(status_code=400, detail="只有失败的任务可以重试")
@@ -107,14 +122,14 @@ class TaskQueueManager:
         try:
             with database.SessionLocal() as session:
                 claimed = session.query(AsyncJob).filter_by(id=task_id, status="pending").update(
-                    {AsyncJob.status: "running", AsyncJob.updated_at: datetime.utcnow()}, synchronize_session=False)
+                    {AsyncJob.status: "running", AsyncJob.updated_at: utc_now_naive()}, synchronize_session=False)
                 session.commit()
                 if not claimed:
                     return
                 job = session.get(AsyncJob, task_id)
                 while True:
                     job.attempt += 1
-                    job.updated_at = datetime.utcnow()
+                    job.updated_at = utc_now_naive()
                     session.commit()
                     try:
                         user = session.get(UserModel, job.user_id)
@@ -124,7 +139,7 @@ class TaskQueueManager:
                         payload = json.loads(job.payload_json)
 
                         def progress(value, label):
-                            job.progress, job.stage_label, job.updated_at = value, label, datetime.utcnow()
+                            job.progress, job.stage_label, job.updated_at = value, label, utc_now_naive()
                             session.commit()
 
                         with use_llm_config(config), use_llm_context(user_id=job.user_id):
@@ -141,7 +156,7 @@ class TaskQueueManager:
                         job.result_json = json.dumps(result, ensure_ascii=False)
                         job.status, job.progress, job.stage_label = "succeeded", 100, "处理完成"
                         job.error_message = None
-                        job.finished_at = job.updated_at = datetime.utcnow()
+                        job.finished_at = job.updated_at = utc_now_naive()
                         session.commit()
                         return
                     except Exception as exc:
@@ -149,14 +164,14 @@ class TaskQueueManager:
                         job = session.get(AsyncJob, task_id)
                         if _transient(exc) and job.attempt < job.max_attempts:
                             job.stage_label = f"模型请求波动，正在进行第 {job.attempt + 1} 次尝试..."
-                            job.updated_at = datetime.utcnow()
+                            job.updated_at = utc_now_naive()
                             session.commit()
                             time.sleep(self.backoff_base_seconds * (2 ** (job.attempt - 1)))
                             continue
                         logger.warning("Async job %s failed", task_id, exc_info=True)
                         job.status = "failed"
                         job.error_message = (str(exc) or type(exc).__name__)[:500]
-                        job.finished_at = job.updated_at = datetime.utcnow()
+                        job.finished_at = job.updated_at = utc_now_naive()
                         session.commit()
                         return
         except Exception:

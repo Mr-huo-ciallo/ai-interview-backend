@@ -27,11 +27,13 @@ def submit_resume(data: ResumeDraftTaskRequest, user=Depends(require_current_use
 
 
 @router.get("")
-def list_tasks(limit: int = Query(default=10, ge=1, le=50), jobType: str | None = None,
+def list_tasks(limit: int = Query(default=10, ge=1, le=50), jobType: str | None = None, status: str | None = None,
                user=Depends(require_current_user), db=Depends(get_db)):
     query = db.query(AsyncJob).filter_by(user_id=user.id)
     if jobType:
         query = query.filter_by(job_type=jobType)
+    if status is not None:
+        query = query.filter_by(status=status)
     return {"tasks": [serialize_job(job) for job in query.order_by(AsyncJob.created_at.desc(), AsyncJob.id.desc()).limit(limit).all()]}
 
 
@@ -46,3 +48,8 @@ def get_task(task_id: str, user=Depends(require_current_user), db=Depends(get_db
 @router.post("/{task_id}/retry")
 def retry_task(task_id: str, user=Depends(require_current_user), db=Depends(get_db)):
     return serialize_job(task_queue.retry_job(db, user.id, task_id))
+
+
+@router.post("/{task_id}/cancel")
+def cancel_task(task_id: str, user=Depends(require_current_user), db=Depends(get_db)):
+    return serialize_job(task_queue.cancel_job(db, user.id, task_id))

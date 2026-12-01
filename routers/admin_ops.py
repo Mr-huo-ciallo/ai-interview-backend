@@ -1,4 +1,5 @@
 """Administrative runtime monitoring and LLM usage analytics."""
+from time_utils import utc_now_naive
 from collections import defaultdict
 from datetime import datetime, timedelta
 import math
@@ -54,7 +55,7 @@ def _cost(logs):
 
 @router.get('/overview')
 def overview(days: int = Query(7, ge=1, le=90), _admin=Depends(require_admin_user), db=Depends(get_db)):
-    now = datetime.utcnow()
+    now = utc_now_naive()
     first = (now - timedelta(days=days - 1)).date()
     start = datetime.combine(first, datetime.min.time())
     end = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())

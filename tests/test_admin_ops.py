@@ -1,4 +1,5 @@
-from datetime import datetime, timedelta
+from time_utils import utc_now_naive
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -87,7 +88,7 @@ def test_admin_overview(client, monkeypatch):
     with db.SessionLocal.begin() as session:
         session.query(UserModel).filter_by(username='ops_admin').one().is_admin = True
         for i in range(20):
-            session.add(LlmCallLog(feature='resume_parse' if i < 15 else 'general', provider='system', model='test', status='error' if i == 19 else 'success', latency_ms=(i + 1) * 10, prompt_tokens=10, completion_tokens=5, total_tokens=15, estimated_cost_cny=.001, created_at=datetime.utcnow() - timedelta(days=1)))
+            session.add(LlmCallLog(feature='resume_parse' if i < 15 else 'general', provider='system', model='test', status='error' if i == 19 else 'success', latency_ms=(i + 1) * 10, prompt_tokens=10, completion_tokens=5, total_tokens=15, estimated_cost_cny=.001, created_at=utc_now_naive() - timedelta(days=1)))
     monkeypatch.setattr('routers.admin_ops.httpx.get', lambda *a, **k: httpx.Response(200, request=httpx.Request('GET', 'http://localhost')))
     monkeypatch.setenv('OLLAMA_BASE_URL', 'http://localhost')
     response = client.get('/api/admin/ops/overview?days=7', headers=headers)
