@@ -398,6 +398,171 @@
         {"kind": "scoringFocus", "point": "指标可指导决策", "status": "missing", "evidence": ""}
       ],
       "expected": {"keyPointCoverage": [0.3, 0.4], "tech": [20, 50], "match": [20, 50]}
+    },
+    {
+      "id": "ai-rag-strong",
+      "reviewed": true,
+      "note": "Explains chunking, retrieval, evaluation and a measurable latency trade-off.",
+      "role": "ai_engineer",
+      "item": {
+        "question": "如何设计并评估 RAG 知识库问答系统？",
+        "type": "technical",
+        "difficulty": "medium",
+        "keyPoints": "文档分块；向量检索与重排；离线评测与幻觉防控",
+        "scoringFocus": "效果与延迟取舍",
+        "followUpAnswer": "",
+        "answer": "首先按标题和语义切分文档并设置少量重叠，保留来源元数据；其次用 embedding 向量检索召回候选，再用重排模型筛选上下文。构建带标准答案的评测集，分别验证召回率和答案正确性，并要求引用来源、证据不足时拒答以控制幻觉。最后对比不同召回数量的质量与 P95 延迟，在效果和成本之间取舍，上线后持续监控。"
+      },
+      "labels": [
+        {
+          "kind": "keyPoint",
+          "point": "文档分块",
+          "status": "covered",
+          "evidence": "按标题和语义切分文档并设置少量重叠"
+        },
+        {
+          "kind": "keyPoint",
+          "point": "向量检索与重排",
+          "status": "covered",
+          "evidence": "用 embedding 向量检索召回候选，再用重排模型筛选上下文"
+        },
+        {
+          "kind": "keyPoint",
+          "point": "离线评测与幻觉防控",
+          "status": "covered",
+          "evidence": "构建带标准答案的评测集，分别验证召回率和答案正确性，并要求引用来源、证据不足时拒答以控制幻觉"
+        },
+        {
+          "kind": "scoringFocus",
+          "point": "效果与延迟取舍",
+          "status": "covered",
+          "evidence": "对比不同召回数量的质量与 P95 延迟"
+        }
+      ],
+      "expected": {
+        "keyPointCoverage": [
+          1.0,
+          1.0
+        ],
+        "tech": [
+          70,
+          100
+        ],
+        "match": [
+          70,
+          100
+        ]
+      }
+    },
+    {
+      "id": "ai-rag-medium",
+      "reviewed": true,
+      "note": "Covers chunking and vector retrieval, but omits reranking and evaluation.",
+      "role": "ai_engineer",
+      "item": {
+        "question": "如何设计并评估 RAG 知识库问答系统？",
+        "type": "technical",
+        "difficulty": "medium",
+        "keyPoints": "文档分块；向量检索与重排；离线评测与幻觉防控",
+        "scoringFocus": "效果与延迟取舍",
+        "followUpAnswer": "",
+        "answer": "先将文档按段落分块，生成 embedding 并进行向量检索，把召回的片段交给大模型生成答案。"
+      },
+      "labels": [
+        {
+          "kind": "keyPoint",
+          "point": "文档分块",
+          "status": "covered",
+          "evidence": "将文档按段落分块"
+        },
+        {
+          "kind": "keyPoint",
+          "point": "向量检索与重排",
+          "status": "partial",
+          "evidence": "进行向量检索"
+        },
+        {
+          "kind": "keyPoint",
+          "point": "离线评测与幻觉防控",
+          "status": "missing",
+          "evidence": ""
+        },
+        {
+          "kind": "scoringFocus",
+          "point": "效果与延迟取舍",
+          "status": "missing",
+          "evidence": ""
+        }
+      ],
+      "expected": {
+        "keyPointCoverage": [
+          0.5,
+          0.5
+        ],
+        "tech": [
+          15,
+          55
+        ],
+        "match": [
+          15,
+          55
+        ]
+      }
+    },
+    {
+      "id": "ai-rag-weak",
+      "reviewed": true,
+      "note": "Off-topic answer does not address the RAG design or evaluation.",
+      "role": "ai_engineer",
+      "item": {
+        "question": "如何设计并评估 RAG 知识库问答系统？",
+        "type": "technical",
+        "difficulty": "medium",
+        "keyPoints": "文档分块；向量检索与重排；离线评测与幻觉防控",
+        "scoringFocus": "效果与延迟取舍",
+        "followUpAnswer": "",
+        "answer": "不清楚这个问题，我平时负责网页样式。"
+      },
+      "labels": [
+        {
+          "kind": "keyPoint",
+          "point": "文档分块",
+          "status": "missing",
+          "evidence": ""
+        },
+        {
+          "kind": "keyPoint",
+          "point": "向量检索与重排",
+          "status": "missing",
+          "evidence": ""
+        },
+        {
+          "kind": "keyPoint",
+          "point": "离线评测与幻觉防控",
+          "status": "missing",
+          "evidence": ""
+        },
+        {
+          "kind": "scoringFocus",
+          "point": "效果与延迟取舍",
+          "status": "missing",
+          "evidence": ""
+        }
+      ],
+      "expected": {
+        "keyPointCoverage": [
+          0.0,
+          0.0
+        ],
+        "tech": [
+          0,
+          20
+        ],
+        "match": [
+          0,
+          20
+        ]
+      }
     }
   ]
 }

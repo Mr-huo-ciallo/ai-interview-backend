@@ -3,6 +3,11 @@
 SCORING_VERSION = "2026.11-s02.2"
 
 ROLE_KEYWORDS = {
+    "ai_engineer": {
+        "tech": ["大模型", "llm", "prompt", "rag", "agent", "向量检索", "embedding", "重排", "rerank", "工具调用", "tool calling", "mcp", "lora", "sft", "微调", "评测", "幻觉", "量化", "kv cache", "推理", "安全"],
+        "match": ["大模型", "llm", "prompt", "rag", "agent", "检索", "知识库", "评测", "幻觉", "微调", "推理", "工具调用", "mcp"],
+        "suggestions": ["结合评测集和实际项目解释 RAG、Agent 与模型评测方案。", "说明效果、延迟、成本和安全风险的取舍。", "补充微调、部署及故障处理的实践。"],
+    },
     "java": {
         "tech": [
             "java", "spring", "spring boot", "mysql", "redis", "缓存", "索引", "并发",
@@ -107,6 +112,7 @@ ROLE_KEYWORDS = {
 SUPPORTED_ROLES = frozenset(ROLE_KEYWORDS)
 
 ROLE_TECH_FEEDBACK = {
+    "ai_engineer": {"strength": "大模型应用与工程实践知识覆盖较好。", "weakness": "大模型应用、评测和部署的实践仍需加强。"},
     "java": {
         "strength": "后端相关知识点命中较多，体现出一定的岗位准备度。",
         "weakness": "对后端高频知识点如 Spring、MySQL、Redis 的覆盖还不够充分。",
@@ -143,6 +149,7 @@ LOGIC_WORDS = [
 ]
 
 ROLE_SCORE_WEIGHTS = {
+    "ai_engineer": {"tech": 0.40, "expression": 0.15, "logic": 0.20, "match": 0.25},
     "java": {
         "tech": 0.40,
         "expression": 0.15,

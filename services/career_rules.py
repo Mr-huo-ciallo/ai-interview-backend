@@ -89,12 +89,17 @@ def score_job_match(resume: dict | None, job: dict, embedding_context=None):
     job_probs = role_matcher.role_probabilities(job_content, embedding=job_embedding)[0] if job_content else None
     resume_role = max(resume_probs, key=resume_probs.get) if resume_probs else None
     job_role = max(job_probs, key=job_probs.get) if job_probs else None
+    ai_title = re.compile(r"大模型|大语言模型|\bllm\b|\bai\s*(?:工程师|应用|engineer)\b|人工智能.*(?:开发|工程师)", re.I)
+    if ai_title.search(job.get("title", "")):
+        job_role = "ai_engineer"
+    if resume and ai_title.search(resume.get("targetRole", "")):
+        resume_role = "ai_engineer"
     skill_score = score
     alignment = 0
     if resume_probs and job_probs:
         roles = role_matcher.load_model()["roles"]
         overlap = role_matcher.cosine_similarity([resume_probs[role] for role in roles], [job_probs[role] for role in roles])
-        relative_job_role = resume_probs[job_role] / max(resume_probs.values())
+        relative_job_role = resume_probs.get(job_role, 0) / max(resume_probs.values())
         alignment = max(0, min(100, round(100 * (0.8 * overlap + 0.2 * relative_job_role))))
     hybrid = resume_embedding is not None and job_embedding is not None
     if hybrid:

@@ -125,6 +125,12 @@ def role_probabilities(text, target_role='', embedding=None):
 
 # Core skills distinguish specialties; infrastructure alone is never sufficient.
 ROLE_PROFILES = {
+    "ai_engineer": {
+        "coreSkills": ["大模型", "LLM", "Agent", "RAG", "Prompt", "Tool Calling", "Function Calling", "LoRA", "PyTorch", "Transformers", "向量检索", "Embedding", "模型评测", "LangChain", "vLLM", "SFT", "微调", "MCP", "Rerank", "幻觉"],
+        "ecosystemSkills": ["Python", "FastAPI", "Redis", "Docker", "CUDA", "评测集", "知识库", "工作流", "多智能体", "推理优化"],
+        "infraSkills": [],
+        "prototypeText": "AI 大模型应用开发工程师：构建 RAG 知识库与 Agent，设计 Prompt、工具调用、模型微调评测和推理部署。",
+    },
     "java": {
         "coreSkills": ["Java", "Spring Boot", "Spring"],
         "ecosystemSkills": ["MyBatis", "Maven", "JVM"],
@@ -297,5 +303,37 @@ def recommend_roles(text, target_role='', embedding=None, resume=None, profile=N
             score = min(score, 38)
         reason = ('识别到核心技能：' + '、'.join(core[:5]) + '。') if core else '简历中该岗位的核心技能证据较少。'
         recommendations.append({'role': role, 'roleName': model['roleNames'][role], 'score': score, 'confidence': round(probabilities[role], 4), 'matchedSignals': core + ecosystem + (infra if core or ecosystem else []), 'coreSignals': core, 'supportingSignals': ecosystem + infra, 'missingCoreSignals': missing, 'reason': reason, 'evidence': evidence[:3], 'gapSummary': ('可补充真实的 ' + '、'.join(missing) + ' 相关经历。') if missing else '已覆盖主要核心技能。', 'dimensionScores': {'semantic': semantic, 'skill': skill, 'project': project}})
+    # The trained six-class model remains unchanged; AI uses independent evidence.
+    p = ROLE_PROFILES['ai_engineer']
+    all_text = ' '.join([text, target_role, _fact_text(resume.get('facts') or {}), ' '.join(resume.get('skills') or [])])
+    core = [term for term in p['coreSkills'] if _contains(all_text, term)]
+    secondary = [term for term in p['ecosystemSkills'] if _contains(all_text, term)]
+    evidence = [segment.get('evidence') or _snippet(segment['text'], 90) for segment in segments
+                if segment['kind'] in ('projects', 'experience', 'experiences', 'text')
+                and any(_contains(segment['text'], term) for term in core)]
+    strength = min(1.0, len(core) / 4)
+    skill = round(85 * strength + min(15, 3 * len(secondary))) if core else 0
+    project = round(min(100, 65 * strength + min(35, len(evidence) * 35)))
+    semantic = round(strength * 100)
+    if embedding is not None:
+        proto = (prototype_vectors or {}).get('ai_engineer')
+        if proto is None:
+            vectors = embed_texts([p['prototypeText']])
+            proto = vectors[0] if vectors else None
+        if proto is not None and len(proto) == len(embedding):
+            cosine = cosine_similarity(embedding, proto)
+            semantic = round(max(0, min(100, (cosine - .3) / .55 * 100)))
+    score = round(.2 * semantic + .55 * skill + .25 * project)
+    if not core:
+        score = 0
+    elif not evidence:
+        score = min(score, 55)
+    missing = [term for term in p['coreSkills'] if term not in core][:3]
+    recommendations.append({'role': 'ai_engineer', 'roleName': 'AI / 大模型应用开发', 'score': score,
+        'confidence': round(score / 100, 4), 'matchedSignals': core + secondary if core else [],
+        'coreSignals': core, 'supportingSignals': secondary, 'missingCoreSignals': missing,
+        'reason': '识别到核心技能：' + '、'.join(core[:5]) + '。' if core else '简历中该岗位的核心技能证据较少。',
+        'evidence': evidence[:3], 'gapSummary': '可补充真实的 ' + '、'.join(missing) + ' 相关经历。' if missing else '已覆盖主要核心技能。',
+        'dimensionScores': {'semantic': semantic, 'skill': skill, 'project': project}})
     recommendations.sort(key=lambda item: item['score'], reverse=True)
     return {'source': 'ollama_embedding' if embedding is not None else 'rule_fallback', 'embeddingModel': config.OLLAMA_EMBEDDING_MODEL, 'profileSummary': '识别到技能：' + '、'.join(sorted(skills)[:10]) if skills else '简历中可识别的技能信号较少。', 'topRole': recommendations[0]['role'], 'topRoleName': recommendations[0]['roleName'], 'recommendations': recommendations}

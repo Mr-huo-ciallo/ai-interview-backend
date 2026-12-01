@@ -25,7 +25,7 @@ def test_model_and_probability_math():
     assert list(probs.values()) == pytest.approx(expected)
     assert role_matcher.cosine_similarity(vector, model['centroids'][model['roles'][0]]) == pytest.approx(model['centroids'][model['roles'][0]][0] / math.sqrt(sum(x*x for x in model['centroids'][model['roles'][0]])))
     result = role_matcher.recommend_roles('Java Spring Boot MySQL', embedding=None)
-    assert len(result['recommendations']) == 6
+    assert len(result['recommendations']) == 7
     assert [r['score'] for r in result['recommendations']] == sorted((r['score'] for r in result['recommendations']), reverse=True)
     assert result['topRole'] == result['recommendations'][0]['role']
 

@@ -995,7 +995,7 @@ def call_llm_for_role_recommendations(payload: dict) -> dict:
         "依据以下简历和后端信号输出 JSON，格式为 "
         '{"profileSummary":"...","roles":{"python":{"reason":"...","evidence":["..."],"gapSummary":"..."}}}。'
         "profileSummary 用 1–2 句话、最多 80 字概括核心优势和最适合的方向。"
-        "roles 必须包含 java、frontend、python、qa、product_manager、cs_basic 六个岗位。"
+        "roles 必须包含 java、frontend、python、qa、product_manager、cs_basic、ai_engineer 七个岗位。"
         "每个岗位的 reason 为 1–2 句有依据的说明，最多 80 字；"
         "evidence 为 0–2 条精炼证据，每条最多 55 字，引用真实项目名称或成果，"
         "没有相关项目时返回空数组；gapSummary 为一句简洁可操作的建议，最多 55 字。\n"
